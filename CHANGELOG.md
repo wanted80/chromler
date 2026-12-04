@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/wanted80/chromler/compare/v1.0.0...v1.1.0) (2026-12-04)
+
+
+### Features
+
+* add initial Chromler implementation ([d75b28f](https://github.com/wanted80/chromler/commit/d75b28ff0e89d62eca2b78048ae15b43fa4db7d1))
+
 ## 1.0.0
 
 Initial Chromler release.
