@@ -1,0 +1,41 @@
+{
+    "name": "chromler",
+    "version": "1.0.0",
+    "description": "Chromler automates Chromium in Docker with isolated WireGuard transport",
+    "type": "module",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/wanted80/chromler.git"
+    },
+    "scripts": {
+        "build": "node scripts/build.mjs",
+        "start": "node build/chromler.js",
+        "test": "pnpm build && node --test build/tests/*.test.js",
+        "format": "oxfmt . --check",
+        "format-fix": "oxfmt . --write",
+        "config:reference": "pnpm build && node scripts/config-reference.mjs",
+        "config:check": "node scripts/config-reference.mjs --check && node build/runtime-config.js config.example.jsonc",
+        "lint": "oxlint src/ scripts/ --report-unused-disable-directives-severity error",
+        "lint-fix": "oxlint src/ scripts/ --report-unused-disable-directives-severity error --fix"
+    },
+    "author": "Carlo Gadducci",
+    "license": "MIT",
+    "engines": {
+        "node": ">=26.0.0",
+        "pnpm": ">=12.0.0"
+    },
+    "packageManager": "pnpm@12.26.0",
+    "dependencies": {
+        "cheerio": "^1.2.0",
+        "jsonc-parser": "^3.3.1",
+        "puppeteer": "^26.0.0"
+    },
+    "devDependencies": {
+        "@types/node": "^26.6.11",
+        "oxfmt": "^0.81.0",
+        "oxlint": "^1.96.0",
+        "oxlint-tsgolint": "^7.0.2009",
+        "typescript": "^7.0.2"
+    },
+    "private": true
+}

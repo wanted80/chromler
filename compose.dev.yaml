@@ -1,0 +1,30 @@
+# Use with: docker compose -f compose.yaml -f compose.dev.yaml run --rm chromler <url>
+# Build the shared image locally and run the compiled CLI inside the browser VPN.
+services:
+  worker:
+    build: &runtime-build
+      context: .
+      target: runtime
+
+  vpn-config:
+    build: *runtime-build
+
+  http-vpn-config:
+    build: *runtime-build
+
+  http-vpn-check:
+    build: *runtime-build
+
+  chromler:
+    extends:
+      file: compose.yaml
+      service: worker
+    build: *runtime-build
+    depends_on:
+      worker:
+        condition: service_healthy
+    profiles: [cli]
+    entrypoint: ['/usr/bin/tini', '--', 'node', '/app/build/chromler.js']
+    healthcheck:
+      test: ['NONE']
+    restart: 'no'

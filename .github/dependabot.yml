@@ -1,0 +1,68 @@
+# Weekly maintenance stays grouped; major upgrades remain individual reviews unless noted.
+# These groups and PR limits apply to version updates, not the separate security-update queue.
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+version: 2
+updates:
+  - package-ecosystem: 'docker'
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '08:00'
+      timezone: 'Europe/Rome'
+    open-pull-requests-limit: 2
+    # Choose the next Node LTS deliberately and test Docker, CI and the devcontainer together.
+    # This prevents automatic Node major migrations; package.json engines does not control Docker updates.
+    ignore:
+      - dependency-name: 'node'
+        update-types: ['version-update:semver-major']
+    groups:
+      docker-maintenance:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: ['minor', 'patch']
+
+  - package-ecosystem: 'docker-compose'
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '08:00'
+      timezone: 'Europe/Rome'
+    open-pull-requests-limit: 2
+    groups:
+      gluetun:
+        applies-to: version-updates
+        patterns: ['qmcgaw/gluetun']
+      compose-maintenance:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: ['minor', 'patch']
+
+  - package-ecosystem: 'devcontainers'
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '08:00'
+      timezone: 'Europe/Rome'
+    open-pull-requests-limit: 2
+    groups:
+      devcontainer-maintenance:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: ['minor', 'patch']
+
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '08:00'
+      timezone: 'Europe/Rome'
+    open-pull-requests-limit: 2
+    groups:
+      actions-maintenance:
+        applies-to: version-updates
+        patterns: ['*']
+        update-types: ['minor', 'patch']

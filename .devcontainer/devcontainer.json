@@ -1,0 +1,42 @@
+// For format details, see https://aka.ms/devcontainer.json. For config options, see the
+// README at: https://github.com/devcontainers/templates/tree/main/src/typescript-node
+{
+    "name": "Chromler Dev",
+    // Or use a Dockerfile or Docker Compose file. More info: https://containers.dev/guide/dockerfile
+    "image": "mcr.microsoft.com/devcontainers/typescript-node:5.2.7-26-trixie@sha256:fa6520fb01b8971e78312715c39672e7299f6abdb040e4b444b42ea0b7cd44d9",
+    // Features to add to the dev container. More info: https://containers.dev/features.
+    "features": {
+        "ghcr.io/devcontainers/features/common-utils:2.7.2": {
+            "installZsh": true,
+            "installOhMyZsh": true,
+            "installOhMyZshConfig": true,
+            "configureZshAsDefaultShell": true,
+            "upgradePackages": true
+        },
+        "ghcr.io/devcontainers-extra/features/pnpm:2.0.5": {
+            "version": "12.26.0"
+        }
+    },
+    "containerEnv": {
+        "PUPPETEER_SKIP_DOWNLOAD": "true",
+        "PUPPETEER_EXECUTABLE_PATH": "/usr/bin/chromium"
+    },
+    "onCreateCommand": "apt-get update && apt-get install -y chromium && apt-get clean && rm -rf /var/lib/apt/lists/*",
+    "customizations": {
+        "vscode": {
+            "extensions": ["oxc.oxc-vscode", "eamodio.gitlens", "github.vscode-github-actions"],
+            "settings": {
+                "editor.defaultFormatter": "oxc.oxc-vscode",
+                "oxc.fmt.configPath": ".oxfmtrc.json",
+                "terminal.integrated.defaultProfile.linux": "zsh",
+                "terminal.integrated.profiles.linux": {
+                    "zsh": {
+                        "path": "/bin/zsh",
+                        "icon": "terminal-linux"
+                    }
+                }
+            }
+        }
+    },
+    "remoteUser": "root"
+}

@@ -1,0 +1,181 @@
+import { readFile } from 'node:fs/promises'
+import { writeAtomic } from './atomic-state.ts'
+
+import { CrawlHttpError } from './navigation.ts'
+import { CrawlContentError } from './content-validation.ts'
+
+export class WorkerError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status = 503,
+    readonly retryAfterMs: number | null = null,
+    readonly recoveryEligible = false,
+  ) {
+    super(message)
+    this.name = 'WorkerError'
+  }
+}
+
+/** Local provider evidence can lag behind a newly started tunnel. This never authorizes reselection. */
+export class VpnVerificationPending extends WorkerError {}
+
+type SiteState = { retryAt: number; nextAt: number; reason: string }
+
+/** One serialized worker owns this state file; never share it between replicas. */
+export class SitePolicy {
+  private saving = Promise.resolve()
+  private states = new Map<string, SiteState>()
+
+  constructor(
+    private readonly path?: string,
+    private readonly spacingMs = 2000,
+    private readonly rateLimitCooldownMs = 60000,
+  ) {}
+
+  async load(): Promise<void> {
+    if (!this.path) return
+    const primary = await this.read(this.path)
+    const mirror = await this.read(this.path + '.mirror')
+    if (!primary && !mirror) return
+    this.states = primary ?? new Map<string, SiteState>()
+    for (const [origin, other] of mirror ?? []) {
+      const current = this.states.get(origin)
+      this.states.set(origin, {
+        nextAt: Math.max(current?.nextAt ?? 0, other.nextAt),
+        retryAt: Math.max(current?.retryAt ?? 0, other.retryAt),
+        reason: !current || other.retryAt > current.retryAt ? other.reason : current.reason,
+      })
+    }
+    // Repair a missing copy or an interrupted two-file commit before accepting work.
+    await this.save()
+  }
+
+  private async read(path: string): Promise<Map<string, SiteState> | undefined> {
+    let data: string
+    try {
+      data = await readFile(path, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+    const stored = JSON.parse(data) as {
+      version?: number
+      sites?: Record<string, SiteState>
+    } | null
+    if (
+      !stored ||
+      stored.version !== 2 ||
+      !stored.sites ||
+      typeof stored.sites !== 'object' ||
+      Array.isArray(stored.sites)
+    ) {
+      throw new Error('Invalid worker policy state; refusing to discard site cooldowns')
+    }
+    const states = new Map<string, SiteState>()
+    for (const [origin, state] of Object.entries(stored.sites)) {
+      if (
+        !state ||
+        new URL(origin).origin !== origin ||
+        Object.keys(state).some((key) => !['retryAt', 'nextAt', 'reason'].includes(key)) ||
+        !Number.isSafeInteger(state.retryAt) ||
+        state.retryAt < 0 ||
+        !Number.isSafeInteger(state.nextAt) ||
+        state.nextAt < 0 ||
+        typeof state.reason !== 'string'
+      ) {
+        throw new Error('Invalid worker policy entry; refusing to discard site cooldowns')
+      }
+      states.set(origin, {
+        retryAt: state.retryAt,
+        nextAt: state.nextAt,
+        reason: state.reason,
+      })
+    }
+    return states
+  }
+
+  assertAvailable(origin: string, now = Date.now()): number {
+    const state = this.states.get(origin)
+    if (state && state.retryAt > now)
+      throw new WorkerError(
+        'SITE_COOLDOWN',
+        'This site is cooling down; do not retry before the supplied delay',
+        429,
+        state.retryAt - now,
+      )
+    return Math.max(0, (state?.nextAt ?? 0) - now)
+  }
+
+  async record(origin: string, error?: unknown, { now = Date.now() }: { now?: number } = {}): Promise<void> {
+    const state = this.states.get(origin) ?? { retryAt: 0, nextAt: 0, reason: '' }
+    state.nextAt = Math.min(now + this.spacingMs, Number.MAX_SAFE_INTEGER)
+    if (error instanceof CrawlHttpError || error instanceof CrawlContentError) {
+      const rateLimited = error instanceof CrawlHttpError && error.status === 429
+      const retryAfterMs = rateLimited
+        ? Math.max(this.rateLimitCooldownMs, error.retryAfterMs ?? 0)
+        : error.retryAfterMs
+      if (retryAfterMs) {
+        state.retryAt = Math.max(state.retryAt, Math.min(now + retryAfterMs, Number.MAX_SAFE_INTEGER))
+        state.reason = rateLimited ? 'rate-limited' : 'server-cooldown'
+      }
+    }
+    this.states.set(origin, state)
+    await this.save(now)
+  }
+
+  waitMs(origin: string, now = Date.now()): number {
+    const state = this.states.get(origin)
+    return Math.max(0, (state?.retryAt ?? 0) - now, (state?.nextAt ?? 0) - now)
+  }
+
+  async cooldown(origins: ReadonlySet<string>, durationMs: number, reason: string): Promise<void> {
+    const retryAt = Math.min(Date.now() + durationMs, Number.MAX_SAFE_INTEGER)
+    for (const origin of origins) {
+      const state = this.states.get(origin) ?? { retryAt: 0, nextAt: 0, reason: '' }
+      if (retryAt >= state.retryAt) {
+        state.retryAt = retryAt
+        state.reason = reason
+      }
+      this.states.set(origin, state)
+    }
+    await this.save()
+  }
+
+  coolingSiteCount(now = Date.now()): number {
+    let count = 0
+    for (const state of this.states.values()) if (state.retryAt > now) count++
+    return count
+  }
+
+  snapshot(limit = Infinity): Record<string, SiteState> {
+    this.prune(Date.now())
+    const entries: [string, SiteState][] = []
+    for (const [origin, state] of this.states) {
+      if (entries.length >= limit) break
+      entries.push([origin, { ...state }])
+    }
+    return Object.fromEntries(entries)
+  }
+
+  private prune(now: number): void {
+    for (const [origin, state] of this.states) {
+      if (state.nextAt <= now && state.retryAt <= now) this.states.delete(origin)
+    }
+  }
+
+  private async save(now = Date.now()): Promise<void> {
+    this.prune(now)
+    if (!this.path) return
+    const path = this.path
+    this.saving = this.saving.then(async () => {
+      const snapshot = {
+        version: 2,
+        sites: Object.fromEntries(Array.from(this.states, ([origin, state]) => [origin, { ...state }])),
+      }
+      await writeAtomic(path + '.mirror', snapshot)
+      await writeAtomic(path, snapshot)
+    })
+    await this.saving
+  }
+}

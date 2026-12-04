@@ -1,0 +1,318 @@
+# Production operator guide
+
+Run the Chromler image with Docker Compose. Follow this guide from top to bottom for a new
+installation; use the later sections for configuration changes and upgrades.
+
+## Prerequisites
+
+The release CLI supports Linux AMD64 and ARM64. You need Docker with Compose, `/dev/net/tun`,
+and a supported provider’s WireGuard file.
+
+The browser worker has a 2 GiB memory limit. Chrome can exceed 1 GiB while loading pages; a lower
+limit can kill browser processes and leave an HTML read waiting until its timeout. Check container
+memory usage and out-of-memory counters when diagnosing repeated timeouts, even if the host has free RAM.
+
+Run the host CLI from a user account that has access to the Docker daemon.
+
+## Install
+
+Download the matching Linux binary from [GitHub Releases](https://github.com/wanted80/chromler/releases/latest).
+For AMD64, run:
+
+```sh
+chmod +x chromler-linux-amd64
+./chromler-linux-amd64 install
+```
+
+The CLI pulls the stable release by digest, extracts its deployment files, and asks for your
+provider, country, and WireGuard file. HTTP starts disabled. Run `chromler start` after setup.
+To build from source, export the CLI using the [Docker build instructions](docker.md#build-and-configure)
+and run `chromler install --build /path/to/checkout`.
+
+The defaults are `~/.local/share/chromler` for deployment files and `~/.local/bin/chromler` for
+the command. `XDG_DATA_HOME` is respected. If your shell does not include `~/.local/bin` in `PATH`,
+the installer prints the full command path, which works immediately. Add the directory to your
+shell's `PATH` for the short command; the installer does not edit shell profiles or install host packages.
+
+For unattended installation or custom locations:
+
+```sh
+chromler install --non-interactive --dir "$HOME/chromler" \
+  --provider airvpn --country Spain --wireguard /path/to/provider.conf
+```
+
+Use `--image chromler:local` to reuse a local build or pass a published tag or digest to select a
+specific release. `--http-provider`, `--http-country` and optional `--http-wireguard` configure
+the second tunnel. Run `chromler install --help` for all options.
+
+Re-running the installer refreshes managed files and selects the requested image while preserving
+`config.jsonc`, all other `.env` settings, credentials and saved Docker volumes. For source installations, `chromler update` rebuilds from that checkout and applies the new image.
+A conflicting launcher or unrelated nonempty directory is rejected. Run one installation or
+management operation at a time.
+
+The host CLI uses the Compose project name saved in the deployment’s `.env` for every lifecycle command. For older deployments started under a shell override, set `COMPOSE_PROJECT_NAME` in `.env` to that existing project before managing it.
+
+Use a distinct project name for each deployment directory. The CLI records directory ownership
+in the empty `chromler-owner-<project>` Docker volume and retains that record across `down`.
+Offline setup also records the directory in the state volume for direct Compose use.
+For legacy volumes whose containers were removed before ownership was recorded, confirm the
+original project name and directory, then run `docker compose create vpn-config` in that directory.
+It creates a stopped setup container so `chromler validate` can verify and record ownership.
+
+`.env` selects the image, file mounts, localhost ports, Docker project name and container health
+settings. `config.jsonc` controls chromler behavior and VPN pools. Use `chromler config` to locate it,
+`chromler config show` to view it, or `chromler config edit` to open `$EDITOR` (default `vi`; set
+`EDITOR` to an editor executable). `chromler config example` shows available settings and defaults.
+Use `chromler config list` to browse keys, `chromler config describe KEY` for their types and limits,
+and `chromler config get KEY` for one resolved value. `chromler config show --effective` prints all
+resolved values from the saved file, including defaults and enabled features. `config set KEY VALUE` accepts JSON or a
+plain string. `config unset KEY` removes the override when the key is optional. For example:
+
+```sh
+chromler config describe chromler.browserUpdates.timezone
+chromler config set chromler.browserUpdates.timezone UTC
+chromler apply chromler
+```
+
+## Daily commands
+
+```sh
+chromler start
+chromler status
+chromler dashboard
+chromler logs
+chromler check
+chromler stop
+```
+
+`status` displays a visual snapshot: verified/unavailable/disabled VPNs, applied providers,
+countries, exit IPs, worker readiness, browser version, queue counts, recovery and site cooldowns.
+`dashboard` opens the live terminal view. Press **1** for overview, **2** for diagnostics, **R** to refresh, or **Q** to quit.
+Set `NO_COLOR` to disable color.
+These views read the worker's cached local status and never initiate external checks. A stopped
+worker is reported explicitly; `check` performs an independent exit verification through its coordinator.
+The optional HTTP tunnel has its own status. `logs vpn` and `logs http-vpn` show the respective logs.
+
+## Uninstall
+
+`chromler uninstall` removes the deployment containers, network, launcher and installed bundle.
+It preserves the image, configuration, WireGuard files, and Docker volumes, including site
+cooldowns. Run the installer again for the same deployment directory to reuse that configuration
+and state.
+
+## Minimal configuration
+
+The installer creates a minimal `config.jsonc` like this:
+
+```json
+{
+  "version": 1,
+  "vpns": {
+    "browser": { "provider": "airvpn", "countries": ["Netherlands"] },
+    "http": { "provider": "airvpn", "countries": ["Sweden"], "enabled": false }
+  },
+  "chromler": {
+    "browserUpdates": {
+      "enabled": true,
+      "automatic": true,
+      "weekday": 4,
+      "time": "07:00",
+      "timezone": "Europe/Rome",
+      "windowMs": 900000
+    }
+  }
+}
+```
+
+Both providers and country lists are required, even while HTTP is disabled. Browser updates are
+scheduled by default. The HTTP proxy, on-demand crawl observations and response-triggered VPN recovery each require
+opting in. JSONC supports comments and trailing commas. Run `chromler config example` to see the
+annotated defaults and add the settings you want to customize. See the [settings guide](configuration.md#find-and-apply-a-setting)
+and [JSON Schema](../config.schema.json).
+
+The browser and HTTP VPN can reuse one provider/device file only with disjoint country pools. Renamed
+copies are still the same identity. A separate HTTP device file is selected with
+`HTTP_WIREGUARD_CONFIG`; independent providers or identities may use overlapping countries. See
+[provider requirements](providers.md). Keep at most two
+VPN sessions, including other consumers of the account. Browser countries must have a supported
+[locale/timezone mapping](configuration.md#automatic-worker-browser-profiles).
+
+## Start and verify
+
+```sh
+chromler pull # For published images; skip when using your local build.
+chromler validate
+chromler start
+chromler check browser
+chromler status
+```
+
+`pull` downloads images. `validate` checks JSONC and VPN identities offline. `start` generates settings,
+starts the configured services, waits for VPN health, attaches the worker, and verifies its exit.
+`check browser` and `check http` verify VPN health and exit. When the worker is stopped,
+`check http` runs a one-shot verifier inside the existing HTTP VPN namespace. Both paths use the
+same persisted metadata lookup cooldowns and service wait limit. `status` lists
+containers; use `GET http://127.0.0.1:3000/status` for chromler readiness and recovery details.
+A failed command stops the sequence; resolve its reported error before continuing.
+
+Send approved crawl requests to `http://127.0.0.1:3000/crawl`, with `Content-Type: application/json`:
+
+```json
+{
+  "url": "https://catalog.example/page",
+  "allowedOrigins": ["https://catalog.example"]
+}
+```
+
+The reserved `.example` origin illustrates the request; replace it only with a permitted target.
+The default response is HTML or image bytes; `Accept: application/json` requests a JSON envelope.
+See the [HTTP contract](service.md) for redirects, images and errors.
+
+Allow the caller to wait longer than `chromler.crawlDeadlineMs` plus transfer time: for example,
+450 seconds with the default 420-second crawl deadline. The worker keeps one accepted request open
+through its internal retries and waits. Disable automatic client retries and proxy inheritance for
+this localhost API. Worker restarts end open connections; queued jobs are held in memory.
+
+To submit the same request from the CLI, specify the authorized target origin explicitly:
+
+```sh
+chromler crawl https://catalog.example/page --allow-origin https://catalog.example > page.html
+```
+
+Repeat `--allow-origin` for permitted top-level redirects. Add `--json` for the worker's structured result.
+
+## Everyday configuration changes
+
+Edit `config.jsonc`, validate, then apply the affected group:
+
+```sh
+chromler validate
+chromler apply chromler
+chromler check browser
+```
+
+| Change                                                                  | Apply command             |
+| ----------------------------------------------------------------------- | ------------------------- |
+| Chromler timing, browser profile, rotation or browser-update settings   | `chromler apply chromler` |
+| Browser VPN pool, browser API/status ports or browser VPN configuration | `chromler apply browser`  |
+| HTTP VPN pool, proxy port or `vpns.http.enabled`                        | `chromler apply http`     |
+| Worker observation settings or `debug.enabled`                          | `chromler apply debug`    |
+| Several groups or deployment structure                                  | `chromler apply`          |
+
+To release the HTTP VPN's country pool, set `vpns.http.enabled` to `false` and run
+`chromler apply http`. This stops the HTTP tunnel and releases its staged and applied settings.
+A subsequent browser apply can use those countries. Applying all settings performs these steps in order.
+
+`start` and `apply` perform the same complete application. Targeted commands reduce interruptions.
+The helper follows JSONC enable flags and selects Compose profiles itself. Run one helper at a time.
+It validates before stopping services, preserves volumes, and reattaches the worker after browser
+VPN replacement. Open requests end when the worker is recreated.
+
+To enable the HTTP proxy, add `"enabled": true` inside `vpns.http`, apply HTTP, then run
+`chromler check http`. It uses an independent tunnel and exposes `http://127.0.0.1:8888`;
+the running worker serves cached status at `http://127.0.0.1:3002/status`. The dashboard overview opens with the default settings.
+To collect crawl observations in the Diagnostics view, run `chromler config set debug.enabled true`
+and `chromler apply debug`.
+
+Native Gluetun IP/country fields may remain empty while the worker's verified fallback
+is active; do not restart working downloads just to populate those fields. The internal command
+`node /app/build/operator.js check-vpn --role=browser` (or `--role=http`) uses the same coordinator;
+`--wait-ms=120000` bounds waiting without bypassing provider cooldowns. See
+[metadata recovery](configuration.md#automatic-vpn-metadata-recovery) for timing and diagnostics.
+
+For optional chromler-controlled recovery, add `"vpnRotation": { "enabled": true }` inside `chromler`
+and apply chromler. A request can then select an additional blocked status with
+`"extraBlockStatuses": [406]`. Only matching permitted main-document responses trigger recovery;
+omission or `[]` adds none. With recovery disabled, a match returns `SITE_BLOCKED`. Built-in 403/429
+responses and browser challenges end the crawl. Saved cooldowns and `Retry-After` remain in force.
+
+HTTP 503 `SITE_VPN_RECOVERY_EXHAUSTED` means that an origin's shared recovery budget is exhausted.
+Stop that origin's batch until the returned delay expires; other origins can continue. The default
+stop is 24 hours and expires automatically. Restarting or changing settings does not erase it.
+See [recovery and deadlines](configuration.md#request-budgets-and-browser-vpn-recovery).
+
+Useful operator commands:
+
+```sh
+chromler help
+chromler logs worker
+chromler restart browser
+chromler restart http
+chromler stop
+```
+
+`restart` reconnects an existing VPN with its applied settings; it does not apply edits or guarantee
+a different exit. Browser restart also stops and recreates the worker. Chromler-owned recovery uses
+the authenticated control API and preserves the running containers and accepted requests.
+For a shared-identity country swap, edit both pools and use `chromler swap-pools`; the helper
+stops both VPNs and worker before generating the new pair.
+
+`stop` retains containers and volumes. `down` removes project containers/networks and retains volumes.
+Use `chromler --dir /path/to/deployment status` to select a deployment. The installed command remembers
+its deployment directory. `chromler help` also describes explicit orphan/image
+cleanup; image pruning affects the whole Docker daemon, including other projects.
+
+## Image upgrades
+
+Once releases are published, update the image and matching management bundle together:
+
+```sh
+chromler update ghcr.io/wanted80/chromler:1.0.0
+```
+
+An install that tracks the public release uses `chromler update` to fetch the latest digest. An install
+with an explicit image keeps that reference until you supply a new tag or digest. Source installs
+rebuild their recorded checkout. The update extracts the matching deployment bundle and CLI,
+validates existing configuration, and applies the enabled services with VPN health and exit checks. A failed
+pull or configuration check stops before services change. Application failures are reported without
+deleting saved state.
+
+Keep the previous image reference and back up configuration before an upgrade. To roll back, run
+`update` with the previous matching release and compatible configuration. Preserve credentials,
+the Docker project name and all named volumes; never use `down --volumes` or restore older cooldown
+state over newer state. See [state preservation](state.md). Image rollback and browser rollback
+are separate operations.
+
+## Browser updates and rollback
+
+Browser updates and the scheduler are enabled by default. Set `automatic: false` under
+`chromler.browserUpdates` for manual updates, or set `enabled: false` to turn both off. Run
+`chromler apply chromler` after editing and validating the configuration. The following commands
+use the running worker's coordinator.
+
+```sh
+chromler browser status
+chromler browser download
+chromler browser update --outside-window
+chromler browser rollback --outside-window
+```
+
+Download-only stages Chrome for Testing Stable through the verified browser VPN. Activation drains
+the active crawl, parks queued requests and runs local compatibility checks before persisting the
+selection. The previous installation is retained for rollback. Unsupported platforms or failed checks
+keep the working selection. Downloads do not install host software or start another VPN.
+
+The default schedule selects Thursday at 07:00 in
+`Europe/Rome`, with a 15-minute window and a five-minute interruption budget. Busy/missed windows are
+skipped; weekends are excluded. Without `--outside-window`, manual activation and rollback also
+require the configured window. Recovery has priority over maintenance. Browser replacement clears
+in-memory cookies; persistent site policy remains. See [maintenance details](configuration.md#browser-maintenance).
+
+## Troubleshooting
+
+| Symptom                                | Next step                                                                                                                               |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Registry denies the image pull         | Check the selected tag and registry access for the Docker operator; authenticate the same client used for commands.                     |
+| Validation/setup fails                 | Read the file/line error; check required countries, readable secret mounts, identity overlap and applied pools.                         |
+| Preflight reports missing VPN settings | Use matching deployment files and `chromler apply browser` to install the authenticated status/control role.                            |
+| VPN is unhealthy                       | Inspect `chromler logs vpn`, eligible server filters and provider availability; requests remain blocked until verification succeeds.    |
+| Worker is unready                      | Read `/status` recovery/maintenance details and worker logs; check exit restrictions, browser startup and persistent-state permissions. |
+| Independent exit lookup is denied      | Honor its reported delay; lookup failure alone does not rotate the tunnel.                                                              |
+| Worker fails after a VPN replacement   | Run `chromler apply chromler` after VPN health passes to reattach its namespace.                                                        |
+| Site returns a block or cooldown       | Follow the [structured error](service.md#final-errors); preserve `Retry-After` and origin stops.                                        |
+| Browser rollback is pending            | The prior executable remains selected; repair VPN/browser availability and check `chromler browser status`.                             |
+| Diagnostics/proxy is unavailable       | Check its JSONC flag and apply its group.                                                                                               |
+
+For source builds and offline checks, use the [development guide](docker.md). For all settings,
+use the [configuration reference](configuration.md). Historical reports are evidence snapshots,
+not installation instructions.

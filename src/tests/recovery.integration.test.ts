@@ -1,0 +1,681 @@
+import assert from 'node:assert/strict'
+import { createServer, type RequestListener } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { test, type TestContext } from 'node:test'
+import { Browser, Page, TimeoutError } from 'puppeteer'
+import { createWorker, type WorkerOptions } from '../worker.ts'
+import { recoveryDefaults } from '../operational-settings.ts'
+import { getBrowserProfileCountry } from '../browser-profiles/countries.ts'
+import { createWorkerFixtureSession } from './worker-fixture.ts'
+import { abortable } from '../deadline.ts'
+
+const origin = 'https://rotation.example'
+async function fixture(t: TestContext, handler: RequestListener, options: Partial<WorkerOptions> = {}) {
+  const site = createServer((request, response) => {
+    if (request.url === '/favicon.ico') response.writeHead(204).end()
+    else handler(request, response)
+  })
+  await new Promise<void>((resolve) => site.listen(0, '127.0.0.1', resolve))
+  const address = site.address()
+  assert.ok(address && typeof address !== 'string')
+  const root = await mkdtemp(join(tmpdir(), 'recovery-http-'))
+  const profiles: string[] = []
+  const worker = await createWorker({
+    checkVpn: async () => ({ ip: '192.0.2.1', country: getBrowserProfileCountry('Netherlands')! }),
+    stopTunnel: async () => {},
+    tunnelStopped: async () => true,
+    tunnelHealthy: async () => true,
+    minIntervalMs: 0,
+    crawlDeadlineMs: 8000,
+    queueTimeoutMs: 1000,
+    statePath: join(root, 'policy.json'),
+    schedulerIntervalMs: 10,
+    vpnRotation: {
+      ...recoveryDefaults,
+      enabled: true,
+      tunnelSettleMs: 1,
+      controlTimeoutMs: 1,
+      cycleTimeoutMs: 4000,
+      reconnectTimeoutMs: 1000,
+      cooldownMs: 20,
+      pollIntervalMs: 5,
+      reselectionDelayMs: 5,
+      backoffMs: 20,
+    },
+    createSession: async (profile, diagnostics) => {
+      profiles.push(profile.id)
+      return createWorkerFixtureSession(new Map([[origin, `http://127.0.0.1:${address.port}`]]), {
+        fingerprintProfile: profile,
+        diagnostics,
+        timing: options.browser,
+        networkIdleTimeoutMs: 1,
+      })
+    },
+    ...options,
+  })
+  t.after(async () => {
+    await worker.close()
+    site.closeAllConnections()
+    await new Promise<void>((resolve) => site.close(() => resolve()))
+    await rm(root, { recursive: true, force: true })
+  })
+  await new Promise<void>((resolve) => worker.server.listen(0, '127.0.0.1', resolve))
+  const listener = worker.server.address()
+  assert.ok(listener && typeof listener !== 'string')
+  const endpoint = `http://127.0.0.1:${listener.port}`
+  return {
+    worker,
+    profiles,
+    request: (path: string, signal?: AbortSignal, statuses: number[] = [406], accept = 'application/json') =>
+      fetch(endpoint + '/crawl', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: accept },
+        body: JSON.stringify({ url: origin + path, allowedOrigins: [origin], extraBlockStatuses: statuses }),
+        signal,
+      }),
+    status: () => fetch(endpoint + '/status'),
+  }
+}
+
+await test(
+  'one HTTP request survives rotation; queued jobs exclude recovery from ordinary waiting',
+  { timeout: 15000 },
+  async (t) => {
+    let requests = 0
+    let changes = 0
+    let ip = '192.0.2.1'
+    let entered!: () => void
+    let release!: () => void
+    const reconnecting = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    t.after(() => release())
+    const f = await fixture(
+      t,
+      (_request, response) => {
+        requests++
+        if (requests === 1) response.writeHead(406).end('Fixture denial')
+        else response.writeHead(200, { 'Content-Type': 'text/html' }).end('<main>Recovered content</main>')
+      },
+      {
+        checkVpn: async () => ({
+          ip,
+          country: getBrowserProfileCountry(ip === '192.0.2.1' ? 'Netherlands' : 'Czech Republic')!,
+        }),
+        reconnect: async (signal) => {
+          changes++
+          entered()
+          await abortable(gate, signal)
+          ip = '192.0.2.2'
+        },
+      },
+    )
+    const first = f.request('/original')
+    await Promise.race([
+      reconnecting,
+      first.then(async (response) => {
+        assert.fail(
+          'Crawl ended before recovery: ' +
+            JSON.stringify(await response.clone().json()) +
+            ' ' +
+            JSON.stringify(await (await f.status()).json()),
+        )
+      }),
+    ])
+    const second = f.request('/queued', undefined, [])
+    const status = (await (await f.status()).json()) as { recovery: { phase: string }; ready: boolean }
+    assert.equal(status.recovery.phase, 'recovering')
+    assert.equal(status.ready, false)
+    await delay(1100)
+    release()
+    const responses = await Promise.all([first, second])
+    for (const response of responses) {
+      assert.equal(response.status, 200)
+      assert.match(((await response.json()) as { content: string }).content, /Recovered content/)
+    }
+    assert.equal(changes, 1)
+    assert.equal(requests, 3)
+    assert.deepEqual(f.profiles, ['windows-nl', 'windows-cz'])
+  },
+)
+
+for (const accept of ['application/json', 'image/png']) {
+  await test(
+    `one accepted request preserves the image response contract after recovery: ${accept}`,
+    { timeout: 15000 },
+    async (t) => {
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a2ioAAAAASUVORK5CYII=',
+        'base64',
+      )
+      let requests = 0
+      let ip = '192.0.2.1'
+      const f = await fixture(
+        t,
+        (_request, response) => {
+          requests++
+          if (requests === 1) response.writeHead(406).end('Fixture denial')
+          else response.writeHead(200, { 'Content-Type': 'image/png' }).end(png)
+        },
+        {
+          checkVpn: async () => ({ ip, country: getBrowserProfileCountry('Netherlands')! }),
+          reconnect: async () => {
+            ip = '192.0.2.2'
+          },
+        },
+      )
+      const response = await f.request('/image', undefined, [406], accept)
+      assert.equal(response.status, 200)
+      if (accept === 'application/json') {
+        const result = (await response.json()) as { content: string; encoding: string; contentType: string }
+        assert.equal(result.encoding, 'base64')
+        assert.equal(result.contentType, 'image/png')
+        assert.deepEqual(Buffer.from(result.content, 'base64'), png)
+      } else {
+        assert.equal(response.headers.get('content-type'), 'image/png')
+        assert.equal(response.headers.get('content-disposition'), 'attachment')
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()), png)
+      }
+      assert.equal(requests, 2)
+    },
+  )
+}
+
+await test(
+  'a blocked HTML read retries the accepted job before its total deadline without VPN recovery',
+  { timeout: 15000 },
+  async (t) => {
+    const requests: number[] = []
+    let reselections = 0
+    const f = await fixture(
+      t,
+      (_request, response) => {
+        requests.push(Date.now())
+        response.writeHead(200, { 'Content-Type': 'text/html' }).end(
+          '<!doctype html><html><body><main>Recovered content</main>' +
+            (requests.length === 1
+              ? `<script>
+                const getter = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes').get;
+                Object.defineProperty(document, 'childNodes', {get() {
+                  const until = performance.now() + 6000;
+                  while (performance.now() < until) {}
+                  return getter.call(this);
+                }});
+              </script>`
+              : '') +
+            '</body></html>',
+        )
+      },
+      {
+        crawlDeadlineMs: 4000,
+        maxNavigationAttempts: 2,
+        processingAllowanceMs: 4000,
+        minIntervalMs: 200,
+        browser: { documentTimeoutMs: 250, retryDelayMs: 100 },
+        reconnect: async () => {
+          reselections++
+        },
+      },
+    )
+    const response = await f.request('/blocked-read', undefined, [])
+    assert.equal(response.status, 200)
+    assert.match(await response.text(), /Recovered content/)
+    assert.equal(requests.length, 2)
+    assert.ok(requests[1] - requests[0] >= 200, 'retry preserves origin spacing')
+    assert.equal(reselections, 0)
+    assert.equal(f.profiles.length, 1, 'a timed-out HTML read does not restart the browser')
+  },
+)
+
+await test(
+  'a failed HTML read returns its original timeout and the successful upstream response',
+  { timeout: 10000 },
+  async (t) => {
+    const f = await fixture(
+      t,
+      (_request, response) => {
+        response.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!doctype html><html><body><script>
+      const getter = Object.getOwnPropertyDescriptor(Node.prototype, 'childNodes').get;
+      Object.defineProperty(document, 'childNodes', {get() {
+        const until = performance.now() + 5000;
+        while (performance.now() < until) {}
+        return getter.call(this);
+      }});
+    </script></body></html>`)
+      },
+      { maxNavigationAttempts: 1, browser: { documentTimeoutMs: 250 } },
+    )
+    const response = await f.request('/failed-read', undefined, [])
+    assert.equal(response.status, 502)
+    assert.partialDeepStrictEqual(await response.json(), {
+      error: {
+        phase: 'initial-content',
+        upstreamStatus: 200,
+        upstreamStatusText: 'OK',
+        code: 'CRAWL_FAILED',
+        message: 'HTML read exceeded 250 ms',
+        retryAfterMs: null,
+        originalError: { name: 'TimeoutError', message: 'HTML read exceeded 250 ms' },
+      },
+    })
+  },
+)
+
+await test(
+  'failed attempt history distinguishes navigation and a stalled response body',
+  { timeout: 12000 },
+  async (t) => {
+    let requests = 0
+    const f = await fixture(
+      t,
+      (_request, response) => {
+        requests++
+        if (requests === 2) response.writeHead(200, { 'Content-Type': 'text/html' }).write('<!doctype html><html>')
+        if (requests === 3) response.writeHead(200, { 'Content-Type': 'image/png' }).write(Buffer.from([0x89, 0x50]))
+      },
+      { navigationTimeoutMs: 1000, maxNavigationAttempts: 3, browser: { retryDelayMs: 1 } },
+    )
+    const response = await f.request('/partial-response', undefined, [])
+    assert.equal(response.status, 502)
+    const { error } = (await response.json()) as {
+      error: { phase: string; failedAttempts: Array<{ phase: string; elapsedMs: number; upstreamStatus?: number }> }
+    }
+    assert.equal(error.phase, 'response-body')
+    assert.deepEqual(
+      error.failedAttempts.map(({ phase, upstreamStatus }) => [phase, upstreamStatus]),
+      [
+        ['navigation', undefined],
+        ['navigation', 200],
+        ['response-body', 200],
+      ],
+    )
+    assert.ok(error.failedAttempts.every(({ elapsedMs }) => elapsedMs >= 950))
+    assert.equal(requests, 3)
+  },
+)
+
+function stallBrowserTarget(t: TestContext, shouldStall: (browser: Browser) => boolean) {
+  // oxlint-disable-next-line typescript/unbound-method -- Exercise Puppeteer's own timeout with its browser receiver.
+  const waitForTarget = Browser.prototype.waitForTarget
+  t.mock.method(
+    Browser.prototype,
+    'waitForTarget',
+    function (this: Browser, ...args: Parameters<typeof waitForTarget>) {
+      return shouldStall(this)
+        ? waitForTarget.call(this, () => false, { timeout: 25 })
+        : waitForTarget.apply(this, args)
+    },
+  )
+}
+
+await test('a replacement launch timeout consumes the final request attempt', { timeout: 10000 }, async (t) => {
+  let initial: Browser | undefined
+  const replacements = new Set<Browser>()
+  stallBrowserTarget(t, (browser) => {
+    initial ??= browser
+    if (browser !== initial) replacements.add(browser)
+    return browser !== initial || browser.browserContexts().some((context) => context.id)
+  })
+  const f = await fixture(t, () => assert.fail('target reached before a page existed'), {
+    maxNavigationAttempts: 2,
+    exitVerification: { statusIntervalMs: 25 },
+    browser: { retryDelayMs: 100 },
+  })
+  const response = await f.request('/form', undefined, [])
+  assert.equal(response.status, 502)
+  const { error } = (await response.json()) as { error: { failedAttempts: Array<{ phase: string }> } }
+  assert.partialDeepStrictEqual(error, {
+    code: 'CRAWL_FAILED',
+    phase: 'browser-readiness',
+    originalError: { name: 'TimeoutError', message: 'Timed out after waiting 25ms' },
+  })
+  assert.deepEqual(
+    error.failedAttempts.map(({ phase }) => phase),
+    ['page-creation', 'browser-readiness'],
+  )
+  assert.equal(replacements.size, 1)
+})
+
+await test(
+  'a deadline while queued for browser startup returns the last launch error',
+  { timeout: 10000 },
+  async (t) => {
+    let stall = true
+    stallBrowserTarget(t, () => stall)
+    let requests = 0
+    const f = await fixture(
+      t,
+      (_request, response) => {
+        requests++
+        response.end('<main>Fixture</main>')
+      },
+      {
+        crawlDeadlineMs: 2000,
+        navigationTimeoutMs: 1000,
+        maxRequestTimeoutMs: 1000,
+        processingAllowanceMs: 100,
+      },
+    )
+    const response = await f.request('/form', undefined, [])
+    assert.equal(response.status, 504)
+    const { error } = (await response.json()) as { error: Record<string, unknown> }
+    assert.partialDeepStrictEqual(error, {
+      code: 'CRAWL_DEADLINE_EXCEEDED',
+      phase: 'browser-readiness',
+      originalError: { name: 'TimeoutError', message: 'Timed out after waiting 25ms' },
+    })
+    assert.equal(error.failedAttempts, undefined)
+    assert.equal(error.upstreamStatus, undefined)
+    assert.equal(requests, 0)
+    stall = false
+    assert.equal((await f.request('/form', undefined, [])).status, 200)
+    assert.equal(requests, 1)
+  },
+)
+
+await test('the total deadline includes the active navigation after an earlier 503', { timeout: 10000 }, async (t) => {
+  let requests = 0
+  const f = await fixture(
+    t,
+    (_request, response) => {
+      if (++requests === 1) response.writeHead(503).end()
+      else response.writeHead(200, { 'Content-Type': 'text/html' }).write('<html>')
+    },
+    {
+      navigationTimeoutMs: 2000,
+      maxRequestTimeoutMs: 2000,
+      processingAllowanceMs: 100,
+      crawlDeadlineMs: 2400,
+      browser: { retryDelayMs: 800 },
+    },
+  )
+  const response = await f.request('/form', undefined, [])
+  assert.equal(response.status, 504)
+  const { error } = (await response.json()) as {
+    error: { failedAttempts: Array<{ phase: string; elapsedMs: number; upstreamStatus?: number }> }
+  }
+  assert.partialDeepStrictEqual(error, {
+    code: 'CRAWL_DEADLINE_EXCEEDED',
+    phase: 'navigation',
+    upstreamStatus: 200,
+    upstreamStatusText: 'OK',
+  })
+  assert.deepEqual(
+    error.failedAttempts.map(({ phase, upstreamStatus }) => [phase, upstreamStatus]),
+    [
+      ['navigation', 503],
+      ['navigation', 200],
+    ],
+  )
+  assert.ok(error.failedAttempts[1].elapsedMs > 0)
+  assert.equal(requests, 2)
+})
+
+await test('a failed page close retires the browser before the retry', { timeout: 10000 }, async (t) => {
+  const f = await fixture(t, (_request, response) => response.end('<main>Fixture</main>'), {
+    maxNavigationAttempts: 2,
+    browser: { retryDelayMs: 1 },
+  })
+  let attempts = 0
+  const result = await f.worker.submit(
+    {
+      url: origin + '/failed-page-close',
+      timeoutMs: 2000,
+      allowedOrigins: new Set([origin]),
+      extraBlockStatuses: new Set(),
+      onPageReady: async (page) => {
+        if (++attempts !== 1) return
+        t.mock.method(page, 'close', async () => {
+          throw new Error('Protocol error (Target.closeTarget): fixture target remains open')
+        })
+        throw new TimeoutError('Fixture page-ready timeout')
+      },
+    },
+    new AbortController().signal,
+  )
+  assert.equal(result.status, 200)
+  assert.equal(attempts, 2)
+  assert.equal(f.profiles.length, 2)
+})
+
+await test('the attempt deadline during DOM readiness preserves that phase', { timeout: 10000 }, async (t) => {
+  // oxlint-disable-next-line typescript/unbound-method -- The mock calls the original with its page receiver.
+  const waitForFunction = Page.prototype.waitForFunction
+  type WaitForFunctionArgs = Parameters<typeof waitForFunction>
+  t.mock.method(Page.prototype, 'waitForFunction', function (this: Page, ...args: WaitForFunctionArgs) {
+    if (args[0] === "document.readyState === 'complete'")
+      return waitForFunction.call(this, 'false', { ...args[1], timeout: 10000 })
+    return waitForFunction.apply(this, args)
+  })
+  const f = await fixture(t, (_request, response) => response.end('<main>Fixture</main>'), {
+    navigationTimeoutMs: 1000,
+    processingAllowanceMs: 200,
+    maxNavigationAttempts: 1,
+  })
+  const response = await f.request('/dom-deadline', undefined, [])
+  assert.equal(response.status, 502)
+  const { error } = (await response.json()) as {
+    error: { failedAttempts: Array<{ phase: string; elapsedMs: number; upstreamStatus?: number }> }
+  }
+  assert.partialDeepStrictEqual(error, { phase: 'dom-ready', upstreamStatus: 200 })
+  assert.equal(error.failedAttempts.length, 1)
+  assert.partialDeepStrictEqual(error.failedAttempts[0], { phase: 'dom-ready', upstreamStatus: 200 })
+  assert.ok(error.failedAttempts[0].elapsedMs >= 1150)
+})
+
+await test(
+  'a settlement deadline preserves its timeout cause and retries within the original job budget',
+  { timeout: 10000 },
+  async (t) => {
+    let requests = 0
+    let settlements = 0
+    const f = await fixture(
+      t,
+      (_request, response) => {
+        requests++
+        response.writeHead(200).end('<main>Fixture</main>')
+      },
+      { maxNavigationAttempts: 2, processingAllowanceMs: 10, browser: { retryDelayMs: 1 } },
+    )
+    const result = await f.worker.submit(
+      {
+        url: origin + '/settle',
+        timeoutMs: 1000,
+        allowedOrigins: new Set([origin]),
+        extraBlockStatuses: new Set(),
+        onPageReady: async (page) => {
+          if (++settlements === 1) await page.waitForFunction('false', { timeout: 10000 })
+        },
+      },
+      new AbortController().signal,
+    )
+    assert.equal(result.status, 200)
+    assert.equal(requests, 2)
+    assert.equal(settlements, 2)
+  },
+)
+
+await test(
+  'disconnecting a denied job does not cancel recovery needed by the next job',
+  { timeout: 15000 },
+  async (t) => {
+    let requests = 0
+    let ip = '192.0.2.1'
+    let entered!: () => void
+    let release!: () => void
+    const reconnecting = new Promise<void>((resolve) => {
+      entered = resolve
+    })
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    t.after(() => release())
+    const f = await fixture(
+      t,
+      (_request, response) => {
+        requests++
+        response.writeHead(requests === 1 ? 406 : 200).end(requests === 1 ? 'Fixture denial' : '<main>Next job</main>')
+      },
+      {
+        checkVpn: async () => ({ ip, country: getBrowserProfileCountry('Netherlands')! }),
+        reconnect: async (signal) => {
+          entered()
+          await abortable(gate, signal)
+          ip = '192.0.2.2'
+        },
+      },
+    )
+    const cancellation = new AbortController()
+    const first = f.request('/cancelled', cancellation.signal).catch((error: unknown) => error)
+    await reconnecting
+    cancellation.abort()
+    const outcome = await first
+    assert.ok(outcome instanceof Error)
+    const second = f.request('/next', undefined, [])
+    release()
+    assert.equal((await second).status, 200)
+    assert.equal(requests, 2, 'the disconnected original URL is not retried')
+  },
+)
+
+await test(
+  'response-triggered recovery ends at the configured navigation attempt limit',
+  { timeout: 15000 },
+  async (t) => {
+    let requests = 0
+    let changes = 0
+    let address = 1
+    const f = await fixture(
+      t,
+      (_request, response) => {
+        requests++
+        response.writeHead(406).end('Fixture denial')
+      },
+      {
+        maxNavigationAttempts: 2,
+        checkVpn: async () => ({ ip: '192.0.2.' + address, country: getBrowserProfileCountry('Netherlands')! }),
+        reconnect: async () => {
+          changes++
+          address++
+        },
+      },
+    )
+    const response = await f.request('/limited')
+    assert.equal(response.status, 502)
+    assert.equal(((await response.json()) as { error: { code: string } }).error.code, 'SITE_BLOCKED')
+    assert.equal(requests, 2)
+    assert.ok(changes >= 1 && changes <= 2)
+  },
+)
+
+await test('challenge markup on an error document ends the request before retry or recovery', async (t) => {
+  let requests = 0
+  let changes = 0
+  const f = await fixture(
+    t,
+    (_req, res) => {
+      requests++
+      res
+        .writeHead(503, { 'Content-Type': 'text/html', 'Retry-After': '60' })
+        .end('<title>Verify you are human</title>')
+    },
+    {
+      stopTunnel: async () => {
+        changes++
+      },
+    },
+  )
+  const response = await f.request('/challenge', undefined, [503])
+  const result = (await response.json()) as { error: { code: string } }
+  assert.equal(result.error.code, 'SITE_CHALLENGE')
+  assert.equal(response.headers.get('retry-after'), '60')
+  assert.equal(requests, 1)
+  assert.equal(changes, 0)
+})
+
+await test('an old rejected exit cannot authorize rotation on a later request', async (t) => {
+  let requests = 0
+  let changes = 0
+  let ip = '192.0.2.1'
+  const f = await fixture(
+    t,
+    (_req, res) => {
+      requests++
+      res.writeHead(406).end('fixture')
+    },
+    {
+      maxNavigationAttempts: 1,
+      reconnect: async () => {
+        ip = '192.0.2.2'
+        changes++
+      },
+      checkVpn: async () => ({ ip, country: getBrowserProfileCountry('Netherlands')! }),
+    },
+  )
+  assert.equal((await f.request('/first')).status, 502)
+  for (let i = 0; i < 200; i++) {
+    const status = (await (await f.status()).json()) as { ready: boolean }
+    if (changes && status.ready) break
+    await delay(10)
+  }
+  assert.equal(changes, 1)
+  ip = '192.0.2.1'
+  const next = await f.request('/later', undefined, [503])
+  assert.equal(((await next.json()) as { error: { code: string } }).error.code, 'VPN_EXIT_REJECTED')
+  assert.equal(requests, 1)
+  assert.equal(changes, 1)
+})
+
+await test('a permitted redirect waits on its original request and persists Retry-After before release', async (t) => {
+  let issued!: () => void
+  const redirectIssued = new Promise<void>((resolve) => {
+    issued = resolve
+  })
+  let first = 0
+  let next = 0
+  const f = await fixture(t, (req, res) => {
+    if (req.url === '/redirect') {
+      first = Date.now()
+      issued()
+      res.writeHead(302, { Location: '/done', 'Retry-After': '1' }).end()
+    } else {
+      next = Date.now()
+      res.end('<main>done</main>')
+    }
+  })
+  const pending = f.request('/redirect', undefined, [])
+  await Promise.race([redirectIssued, pending.then(() => assert.ok(first, 'Expected a redirect'))])
+  let retryAt = 0
+  while (!retryAt && Date.now() < first + 1000) {
+    const status = (await (await f.status()).json()) as { sites: Record<string, { retryAt: number }> }
+    retryAt = status.sites[origin]?.retryAt ?? 0
+    if (!retryAt) await delay(10)
+  }
+  assert.ok(retryAt >= first + 1000)
+  assert.equal(next, 0)
+  assert.equal((await pending).status, 200)
+  assert.ok(next - first >= 1000)
+})
+
+await test('Retry-After on a stalled error document survives the navigation timeout', { timeout: 10000 }, async (t) => {
+  let requests = 0
+  const f = await fixture(
+    t,
+    (_req, res) => {
+      requests++
+      res.writeHead(503, { 'Content-Type': 'text/html', 'Retry-After': '60' }).write('<title>')
+    },
+    { crawlDeadlineMs: 2800, navigationTimeoutMs: 1000 },
+  )
+  const response = await f.request('/stalled', undefined, [])
+  assert.equal(response.status, 504)
+  const { error } = (await response.json()) as { error: { retryAfterMs: number } }
+  assert.ok(error.retryAfterMs > 50000)
+  assert.equal(requests, 1)
+})

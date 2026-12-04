@@ -1,0 +1,180 @@
+# Chromler HTTP API and proxy
+
+Send one local `POST /crawl` per URL. The worker retains the accepted HTTP request while it queues,
+waits for a site cooldown, recovers the browser VPN or completes browser maintenance. The response is
+successful content or a final structured failure. Callers do not need a polling or recovery protocol.
+
+The browser and worker share the browser WireGuard/Gluetun namespace. The optional HTTP proxy has its own
+VPN. Both retain their kill switches, independent country pools and VPN DNS. There are at most two VPN
+connections, no direct-network fallback and no Docker socket inside an application container.
+
+## API contract and safeguards
+
+| Endpoint                                   | Behavior                                                                                    |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `POST http://127.0.0.1:3000/crawl`         | Accept a crawl and keep the connection open until its final result                          |
+| `GET http://127.0.0.1:3000/status`         | Cached readiness, recovery, maintenance, active version/profile, exit and queue information |
+| `GET http://127.0.0.1:3000/healthz`        | HTTP 200 when ready; HTTP 503 during recovery, maintenance or unavailable browser/VPN state |
+| `GET http://127.0.0.1:3000/debug/snapshot` | On-demand observations when `debug.enabled` is true                                         |
+
+The API accepts local server-side clients. Use a loopback host and send a JSON body of up to
+16 KiB with `Content-Type: application/json`. The client timeout should exceed
+`chromler.crawlDeadlineMs` plus request-body and response-transfer time (for example, 450 seconds with
+the default 420-second accepted-crawl deadline). Disable automatic client retries and inherited proxy
+settings for this local connection.
+
+The worker replaces its browser when the verified exit IP changes, including within the same
+country. It also replaces a browser that fails to create a context or page, or whose page close
+fails and leaves the page open. A replacement launch for a request counts toward its browser attempt
+limit, including a launch that times out before a page opens. Site cooldowns also apply to retries.
+
+| Request field        | Validation and purpose                                                                                                                                                                        |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`                | Required HTTPS URL within `allowedOrigins`, at most 8192 characters                                                                                                                           |
+| `allowedOrigins`     | Required 1–100 unique exact public HTTPS origins, including target and permitted top-level redirects; no path, wildcard, IP literal, credentials or nondefault port                           |
+| `extraBlockStatuses` | Optional 0–100 unique integer statuses 400–599, excluding built-in 403/429; main-document matches request rotation and retry when recovery is enabled, or end as `SITE_BLOCKED` when disabled |
+| `expectedSelector`   | Optional nonempty CSS selector, at most 1024 characters; images cannot satisfy it                                                                                                             |
+| `timeoutMs`          | Optional navigation timeout in milliseconds. Defaults to `chromler.navigationTimeoutMs` (45000). Accepts integers from 1000 to `chromler.maxRequestTimeoutMs` (60000 by default).             |
+
+`extraBlockStatuses` defaults to `[]`. Omission or an empty list adds no blocked statuses and never
+triggers rotation from a website response. Duplicate codes, null, nonintegers or invalid ranges return
+HTTP 400 `INVALID_REQUEST` before any target access. Selection is scoped to the request and its
+permitted main-document redirects. It does not authorize target access or trigger tunnel changes for
+embedded resource errors.
+
+```json
+{
+  "url": "https://catalog.example/page",
+  "allowedOrigins": ["https://catalog.example", "https://www.catalog.example"],
+  "extraBlockStatuses": [406],
+  "expectedSelector": "main"
+}
+```
+
+This request requests rotation on 406 when `chromler.vpnRotation.enabled` is true; with recovery
+disabled it returns `SITE_BLOCKED`. The worker needs the authenticated control mount from the initial
+deployment. Existing clients can keep sending this field and allow enough HTTP time for the total
+crawl deadline. No hostname or HTTP status is hardcoded as a rotation trigger. Without this optional
+list, ordinary HTTP errors retain their existing classification and retry rules; 406 returns
+`UPSTREAM_HTTP_ERROR` without rotation. Built-in 403/429 handling and detected browser challenges end
+the current crawl. A challenge never starts recovery.
+
+A saved rejection prevents a crawl from using that exit for the same origin. A later request
+can authorize response-triggered recovery only through a matching response on that request.
+Chromler saves a redirect's `Retry-After` before following it and retains the source cooldown
+if the destination falls outside the request's allowed origins.
+
+Origins outside the navigation allowlist are rejected before contact. Normal embedded resources use
+the browser VPN and retain existing per-origin cooldown handling. A failed script, API request,
+iframe or image does not discard an otherwise successful main document. Resource failures do not
+rotate the tunnel or retry that resource during the crawl.
+Rendered documents cannot open additional browser windows.
+
+### Successful responses
+
+Without `Accept: application/json`, a page returns raw HTML with HTTP 200. A directly requested image
+returns its original bytes and image MIME type with `Content-Disposition: attachment`. This includes
+SVG and compressed images. Chromler captures SVG before executing its document. HTML and decompressed
+image content are limited to 5 MiB. Responses carry `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. Raw HTML and image responses also carry a sandbox CSP.
+
+With `Accept: application/json`, pages return `{content, finalUrl, status, elapsedMs}`. Images add
+`encoding: "base64"` and `contentType`. `status` is the upstream status; `elapsedMs` includes queue,
+recovery and cooldown waits. Decode base64 image content to recover its bytes. Upstream cookies and
+arbitrary response headers are not forwarded to the local client.
+
+### Final errors
+
+Errors retain `{error: {code, message, retryAfterMs, upstreamStatus?}}` and add diagnostic fields when
+available: `upstreamStatusText`, `phase`, and `originalError`. `message` includes the original HTTP
+status/reason phrase or browser/network exception message instead of a generic crawl failure.
+`originalError` contains `name`, `message`, an optional system `code` and up to two nested `cause`
+objects. Messages are bounded to 1024 characters with URLs, credential assignments and authentication
+headers redacted; stack traces, response bodies and upstream headers are not returned.
+Failures before navigation can report `vpn-check`, `browser-readiness`, `browser-context` or
+`page-creation` as the phase. If a request expires waiting for browser startup, its 504 response
+includes the `browser-readiness` phase and the most recent startup exception when available.
+
+A failed request can include `error.failedAttempts`, with up to the 16 most recent failed runs in
+chronological order. Each entry reports `phase`, `elapsedMs`, and `upstreamStatus` when observed.
+Elapsed time starts at the attempt's VPN check and excludes queue and between-attempt waits. When
+the total deadline interrupts an active attempt, the 504 includes its phase, elapsed time, and any
+main-document status observed by that instant. Other failed attempts include browser cleanup time.
+The phases distinguish navigation through `DOMContentLoaded`, streaming an
+image response body, reading rendered HTML, DOM and network-idle waits, and final content validation.
+`expectedSelector` is checked against the captured HTML during validation.
+
+The API HTTP status describes the outcome of the request. `upstreamStatus` and `upstreamStatusText` describe
+the main-document response actually received, including a successful HTTP 200 if later HTML extraction
+fails. They are omitted when no upstream response was received; a timeout is not assigned a fictional
+HTTP status. These diagnostics do not require `debug.enabled`, and existing retry/recovery rules and
+error codes remain unchanged. For example, an upstream denial can return HTTP 502 with:
+
+```json
+{
+  "error": {
+    "code": "SITE_BLOCKED",
+    "message": "Failed to load page: 406 Not Acceptable",
+    "upstreamStatus": 406,
+    "upstreamStatusText": "Not Acceptable",
+    "phase": "navigation",
+    "retryAfterMs": null
+  }
+}
+```
+
+When `retryAfterMs` is non-null,
+the response also includes `Retry-After`, rounded up to seconds. Longer upstream delays are never
+shortened by configuration, a restart, another request's lists or a changed exit IP.
+
+| Error                                                            | Meaning                                                                                         |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `CRAWL_DEADLINE_EXCEEDED` (504)                                  | The original accepted request used its total budget; retries never reset it                     |
+| `QUEUE_TIMEOUT` (503)                                            | Ordinary eligible queue waiting used its separate budget                                        |
+| `QUEUE_FULL` (503)                                               | Waiting capacity is exhausted; no crawl was accepted                                            |
+| `SITE_BLOCKED`, `SITE_RATE_LIMITED`, `UPSTREAM_HTTP_ERROR` (502) | Final upstream HTTP failure, including its status                                               |
+| `CRAWL_FAILED` (502)                                             | Browser/network failure with original error details and any observed upstream status            |
+| `SITE_CHALLENGE`, `CONTENT_MISMATCH`, `CONTENT_TOO_LARGE` (422)  | A challenge, missing expected content or a response over the size limit                         |
+| `VPN_UNAVAILABLE` (503)                                          | Tunnel/verification or country metadata is unavailable                                          |
+| `VPN_EXIT_REJECTED` (503)                                        | The current exit is retained as rejected for this origin and this job cannot request rotation   |
+| `SITE_VPN_RECOVERY_EXHAUSTED` (503)                              | Shared origin recovery limit reached; stop this origin's batch until the supplied delay expires |
+| `STATE_UNAVAILABLE` (503)                                        | Persistent state cannot be read/written; repair it rather than discarding cooldowns             |
+| `INVALID_REQUEST`, `TARGET_NOT_ALLOWED` (400)                    | Invalid fields or disallowed target/redirect                                                    |
+| `INVALID_REQUEST` (413 or 415)                                   | Request body exceeds 16 KiB or uses a media type other than `application/json`                  |
+| `LOCAL_CLIENT_REQUIRED` (403)                                    | The request came from a browser origin or used a host other than loopback                       |
+| `NOT_FOUND` (404)                                                | The method and path do not match an enabled endpoint                                            |
+
+Recovery-cycle exhaustion enters timed backoff. An accepted request remains parked until recovery
+succeeds, its origin's shared recovery limit is exhausted, or its total deadline expires. Repeated navigation failures end after
+`chromler.maxNavigationAttempts`. Jobs parked for recovery, maintenance and applicable site cooldowns
+do not consume their ordinary queue budget. Eligible jobs can proceed while other origins cool down.
+Disconnecting a client cancels its job; it does not cancel shared recovery. Restarting the worker
+preserves recovery/cooldown state, but open HTTP connections and queued jobs are not durable.
+
+`chromler.vpnRotation.maxOriginRecoveryCycles` defaults to 3. It counts cycles that change the tunnel
+for the same exact origin across URLs and requests; reselections within one cycle count once. A new
+verified exit does not reset the counter: a successful main-document crawl does. A failed final cycle,
+or a further denial after the last allowed cycle, stops that origin. Queued and subsequent requests
+then receive HTTP 503 `SITE_VPN_RECOVERY_EXHAUSTED` promptly without navigating or rotating again.
+The stop defaults to 24 hours (`originFailureCooldownMs: 86400000`), survives restarts/configuration
+changes, and expires automatically. Other origins can continue. Longer upstream `Retry-After` remains
+mandatory, and is included in the returned delay. Connection-only recovery does not consume origin
+budgets. Callers can handle this code by ending that origin's daily batch; no new request field is needed.
+
+## HTTP proxy
+
+Enable `vpns.http.enabled` and the Compose `http` profile to expose the local HTTP/HTTPS CONNECT proxy
+on port 8888. Configure selected clients explicitly with that proxy, clear their bypass lists and do
+not add a direct fallback. Verify its health and exit through the project VPN before authorized live
+requests. The proxy runs in the HTTP VPN container and serves client traffic independently of
+the crawl worker. With HTTPS CONNECT, the upstream response headers travel inside the client's TLS
+session. Clients enforce their request limits, redirect policy and cooldowns, including upstream
+`Retry-After` before making further requests to that origin.
+
+## HTTP VPN status
+
+`GET http://127.0.0.1:3002/status` returns
+`{healthy: true, exitIp, country, countryCode}` or the structured error envelope. It reads the metadata coordinator's cached validated HTTP state without initiating external lookups. The coordinator follows the applied
+HTTP pool and can recover missing Gluetun metadata through the HTTP proxy. Its timeouts are in
+`httpStatus`. This listener belongs to the existing worker; the HTTP VPN does not contain another
+application or browser. A browser VPN verification failure alone does not prevent these local reads.

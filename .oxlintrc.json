@@ -1,0 +1,99 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "plugins": ["eslint", "typescript", "oxc", "unicorn", "promise", "import"],
+    "env": {
+        "node": true
+    },
+    "categories": {
+        "correctness": "error",
+        "suspicious": "error",
+        "perf": "error"
+    },
+    "rules": {
+        "eslint/no-case-declarations": "error",
+        "eslint/no-empty": [
+            "error",
+            {
+                "allowEmptyCatch": false
+            }
+        ],
+        "eslint/no-fallthrough": [
+            "error",
+            {
+                "allowEmptyCase": false,
+                "reportUnusedFallthroughComment": false
+            }
+        ],
+        "eslint/no-prototype-builtins": "error",
+        "eslint/no-regex-spaces": "error",
+        "eslint/no-useless-assignment": "error",
+        "eslint/preserve-caught-error": [
+            "error",
+            {
+                "requireCatchParameter": false
+            }
+        ],
+        "eslint/no-var": "error",
+        "eslint/prefer-const": [
+            "error",
+            {
+                "destructuring": "any",
+                "ignoreReadBeforeAssign": false
+            }
+        ],
+        "eslint/prefer-rest-params": "error",
+        "eslint/prefer-spread": "error",
+        "typescript/ban-ts-comment": "error",
+        "typescript/no-array-constructor": "error",
+        "typescript/no-empty-object-type": "error",
+        "typescript/no-explicit-any": "error",
+        "typescript/no-namespace": "error",
+        "typescript/no-require-imports": "error",
+        "typescript/no-unnecessary-type-constraint": "error",
+        "typescript/no-unsafe-function-type": "error",
+        "eslint/eqeqeq": [
+            "error",
+            "always",
+            {
+                "null": "ignore"
+            }
+        ],
+        "typescript/no-floating-promises": [
+            "error",
+            {
+                "ignoreVoid": false
+            }
+        ],
+        "typescript/no-misused-promises": "error",
+        "typescript/unbound-method": "error",
+        "typescript/no-unsafe-assignment": "error",
+        "typescript/no-unsafe-argument": "error",
+        "typescript/no-unsafe-call": "error",
+        "typescript/no-unsafe-member-access": "error",
+        "typescript/no-unsafe-return": "error",
+        "promise/param-names": "error",
+        "promise/no-return-wrap": "error",
+        "promise/no-nesting": "error",
+        "promise/no-new-statics": "error",
+        "promise/valid-params": "error",
+        "eslint/no-await-in-loop": "off",
+        "typescript/no-unsafe-type-assertion": "off",
+        "unicorn/consistent-function-scoping": "off",
+        "promise/always-return": "off"
+    },
+    "options": {
+        "typeAware": true
+    },
+    "overrides": [
+        {
+            "files": ["scripts/**/*.mjs"],
+            "rules": {
+                "typescript/no-unsafe-assignment": "off",
+                "typescript/no-unsafe-argument": "off",
+                "typescript/no-unsafe-call": "off",
+                "typescript/no-unsafe-member-access": "off",
+                "typescript/no-unsafe-return": "off"
+            }
+        }
+    ]
+}

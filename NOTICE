@@ -1,0 +1,15 @@
+Chromler
+Copyright (c) 2026 Carlo Gadducci. Licensed under MIT; see LICENSE.
+
+Third-party packages, Chromium, Node.js, container base packages and the
+separately distributed Gluetun image retain their respective copyrights and
+licenses. Their bundled notices and licenses remain applicable. Chromler's
+license does not replace those component licenses. Container release workflows
+generate an SBOM and provenance to identify distributed components.
+
+The repository includes two development skills with their upstream licenses:
+
+- `.agents/skills/rust-best-practices`, Copyright (c) 2024 Apollo Graph, Inc.,
+  MIT. Source: https://github.com/apollographql/skills/tree/8d0129fdc96a1b80d999a6682e48fc11e137dc09/skills/rust-best-practices
+- `.agents/skills/migrate-to-rust`, Google, Apache License 2.0.
+  Source: https://github.com/google/skills/tree/070438eb823484675d5a01b82fe2f5f7c042dd2a/skills/developers/migrate-to-rust

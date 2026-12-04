@@ -1,0 +1,239 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import type { CDPSession, Page, Protocol } from 'puppeteer'
+
+import { CrawlContentError, validatePageContent } from './content-validation.ts'
+import type { CrawlProgress } from './crawl-failure.ts'
+import { CrawlHttpError, parseRetryAfter } from './navigation.ts'
+
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+
+export type ImageResponse = {
+  content: string
+  contentType: string
+  encoding: 'base64'
+  finalUrl: string
+  status: number
+}
+
+/** CDP exposes decompressed bytes. Bound each read before materializing the document. */
+async function readBody(
+  client: CDPSession,
+  requestId: string,
+  url: string,
+  headers: Record<string, string>,
+  retryAfterMs: number | null,
+): Promise<Buffer> {
+  const expectedSize =
+    (!headers['content-encoding'] || headers['content-encoding'] === 'identity') &&
+    /^\d+$/.test(headers['content-length'] ?? '')
+      ? Number(headers['content-length'])
+      : null
+  if (expectedSize !== null && expectedSize > MAX_IMAGE_BYTES)
+    throw new CrawlContentError('CONTENT_TOO_LARGE', url, 'Response exceeds 5 MiB', retryAfterMs)
+  const { stream } = await client.send('Fetch.takeResponseBodyAsStream', { requestId })
+  try {
+    const chunks: Buffer[] = []
+    let size = 0
+    for (;;) {
+      const chunk = await client.send('IO.read', { handle: stream, size: 65536 })
+      const bytes = Buffer.from(chunk.data, chunk.base64Encoded ? 'base64' : 'utf8')
+      size += bytes.length
+      if (size > MAX_IMAGE_BYTES)
+        throw new CrawlContentError('CONTENT_TOO_LARGE', url, 'Response exceeds 5 MiB', retryAfterMs)
+      chunks.push(bytes)
+      if (chunk.eof) {
+        if (expectedSize !== null && size !== expectedSize)
+          throw new CrawlContentError('CONTENT_MISMATCH', url, 'The response is incomplete', retryAfterMs)
+        return Buffer.concat(chunks, size)
+      }
+    }
+  } finally {
+    await client.send('IO.close', { handle: stream }).catch(() => {
+      /* Cancellation may already have closed the page and its streams. */
+    })
+  }
+}
+
+/** Check responses before page scripts consume them; capture images before Chromium renders them. */
+export async function captureImageResponse(
+  page: Page,
+  expectedSelector: string | undefined,
+  fail: (error: unknown) => void,
+  onResourceError: (error: CrawlHttpError | CrawlContentError) => Promise<void>,
+  progress: CrawlProgress,
+  setPhase: (phase: string) => void,
+  onRetryAfter?: (source: string, destination: string | null, delayMs: number, mainDocument: boolean) => Promise<void>,
+) {
+  const client = await page.createCDPSession()
+  const { frameTree } = await client.send('Page.getFrameTree')
+  // Only a committed loader can identify which main response owns the rendered DOM.
+  const documents = new Map<string, Protocol.Network.Response>()
+  client.on('Network.responseReceived', (event) => {
+    if (event.type === 'Document' && event.frameId === frameTree.frame.id) documents.set(event.loaderId, event.response)
+  })
+  await client.send('Network.enable')
+  let image: ImageResponse | undefined
+  let failure: unknown
+  let detected = false
+  const closing = new AbortController()
+  const pending = new Set<Promise<void>>()
+  client.on('Fetch.requestPaused', (event) => {
+    const processResponse = async () => {
+      const headers = Object.fromEntries(
+        (event.responseHeaders ?? []).map(({ name, value }) => [name.toLowerCase(), value]),
+      )
+      const contentType = headers['content-type']?.split(';', 1)[0].trim().toLowerCase() ?? ''
+      const status = event.responseStatusCode ?? 0
+      const mainDocument = event.resourceType === 'Document' && event.frameId === frameTree.frame.id
+      if (mainDocument && status) {
+        progress.upstreamStatus = status
+        progress.upstreamStatusText = event.responseStatusText ?? ''
+      }
+      const retryAfterMs = parseRetryAfter(headers['retry-after'])
+      // Puppeteer's response event can arrive after page scripts have started another request.
+      // Keep the response paused here until its policy has been checked.
+      let refusal: CrawlHttpError | CrawlContentError | undefined
+      if (headers['cf-mitigated'] === 'challenge') {
+        refusal = new CrawlContentError(
+          'SITE_CHALLENGE',
+          event.request.url,
+          'The site returned a browser challenge; stop requests and review access',
+          retryAfterMs,
+        )
+      } else if (status === 403 || status === 429 || (!mainDocument && status >= 400 && retryAfterMs !== null)) {
+        refusal = new CrawlHttpError({
+          status: () => status,
+          statusText: () => event.responseStatusText ?? '',
+          headers: () => headers,
+          url: () => event.request.url,
+        })
+      }
+      if (refusal) {
+        if (mainDocument) throw refusal
+        // A denied dependency must not discard successful main-page content or retry the resource.
+        await onResourceError(refusal)
+        await client.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' })
+        return
+      }
+      if (mainDocument && status >= 400 && retryAfterMs)
+        await onRetryAfter?.(event.request.url, null, retryAfterMs, true)
+      const redirect = [301, 302, 303, 307, 308].includes(status) && !!headers.location
+      if (redirect && retryAfterMs) {
+        const destination = URL.parse(headers.location, event.request.url)?.href ?? null
+        await onRetryAfter?.(event.request.url, destination, retryAfterMs, mainDocument)
+        if (!destination) throw new Error('Invalid redirect destination')
+        // Keep Chromium paused. Chunk long waits so Node's timer cannot overflow.
+        let remaining = retryAfterMs
+        while (remaining > 0) {
+          const interval = Math.min(remaining, 2147483647)
+          await delay(interval, undefined, { signal: closing.signal })
+          remaining -= interval
+        }
+      }
+      if (!mainDocument || status < 200 || [204, 205, 304].includes(status) || redirect || !event.responseHeaders) {
+        await client.send('Fetch.continueRequest', { requestId: event.requestId })
+        return
+      }
+      if (!/^image\/[a-z0-9.+-]+$/.test(contentType)) {
+        // A document sandbox without allow-popups also covers links, nested frames and user gestures.
+        const sandbox =
+          'sandbox allow-same-origin allow-forms allow-modals allow-downloads allow-pointer-lock allow-presentation allow-orientation-lock allow-top-navigation'
+        // Chromium applies the amended headers only when fulfillment includes the body.
+        const bytes = await readBody(client, event.requestId, event.request.url, headers, retryAfterMs)
+        await client.send('Fetch.fulfillRequest', {
+          requestId: event.requestId,
+          responseCode: status,
+          responsePhrase: event.responseStatusText,
+          responseHeaders: [
+            ...event.responseHeaders.filter(
+              ({ name }) => !['content-length', 'transfer-encoding', 'content-encoding'].includes(name.toLowerCase()),
+            ),
+            {
+              name: 'Content-Security-Policy',
+              value: status >= 300 ? "default-src 'none'; sandbox" : sandbox + ' allow-scripts',
+            },
+          ],
+          body: bytes.toString('base64'),
+        })
+        return
+      }
+      detected = true
+      try {
+        if (status < 300 && expectedSelector) {
+          throw new CrawlContentError(
+            'CONTENT_MISMATCH',
+            event.request.url,
+            'An image response cannot satisfy an expected HTML selector',
+          )
+        }
+        const previousPhase = progress.phase
+        setPhase('response-body')
+        const bytes = await readBody(client, event.requestId, event.request.url, headers, retryAfterMs)
+        const size = bytes.length
+        if (progress.phase === 'response-body') setPhase(previousPhase)
+        // Inspect textual denial markup even when a server labels it as an image.
+        if (contentType === 'image/svg+xml' || /^\s*</.test(bytes.subarray(0, 256).toString('utf8'))) {
+          validatePageContent(bytes.toString('utf8'), event.request.url)
+        }
+        if (status >= 300)
+          throw new CrawlHttpError({
+            status: () => status,
+            statusText: () => event.responseStatusText ?? '',
+            headers: () => headers,
+            url: () => event.request.url,
+          })
+        if (!size) throw new CrawlContentError('CONTENT_MISMATCH', event.request.url, 'The image response is empty')
+        image = {
+          content: bytes.toString('base64'),
+          encoding: 'base64',
+          contentType,
+          finalUrl: event.request.url,
+          status,
+        }
+      } catch (error) {
+        failure =
+          error instanceof CrawlContentError
+            ? new CrawlContentError(error.code, error.url, error.message, retryAfterMs)
+            : error
+      }
+      // Keep the original bytes out of the renderer: SVG scripts and linked assets never execute.
+      await client.send('Fetch.fulfillRequest', {
+        requestId: event.requestId,
+        responseCode: 200,
+        responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+        body: Buffer.from('<!doctype html><html><body></body></html>').toString('base64'),
+      })
+    }
+    const operation = processResponse()
+      .catch((error) => {
+        failure ??= error
+        fail(error)
+      })
+      .finally(() => pending.delete(operation))
+    pending.add(operation)
+  })
+  await client.send('Fetch.enable', { patterns: [{ requestStage: 'Response' }] })
+  return {
+    document: async () => {
+      const {
+        frameTree: { frame },
+      } = await client.send('Page.getFrameTree')
+      const response = documents.get(frame.loaderId)
+      if (!response) throw new Error('Missing response for the committed main document')
+      return { loader: frame.loaderId, url: frame.url + (frame.urlFragment ?? ''), response }
+    },
+    detected: () => detected,
+    result: () => {
+      if (failure) throw failure
+      return image
+    },
+    close: async () => {
+      closing.abort()
+      // Closing the page interrupts a stalled stream; no request is repeated to retrieve the body.
+      await client.detach().catch(() => {
+        /* Page closure also detaches its protocol sessions. */
+      })
+      await Promise.all(pending)
+    },
+  }
+}

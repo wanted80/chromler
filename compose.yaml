@@ -1,0 +1,191 @@
+name: chromler
+
+x-runtime: &runtime
+  image: ${CHROMLER_IMAGE:-ghcr.io/wanted80/chromler:1.0.0} # x-release-please-version
+
+x-config: &config
+  type: bind
+  source: ${CHROMLER_CONFIG:-./config.jsonc}
+  target: /app/config.jsonc
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-setup: &setup
+  <<: *runtime
+  user: '0:0'
+  entrypoint: ['node', '/app/build/vpn-setup.js']
+  network_mode: none
+  environment:
+    CHROMLER_DEPLOYMENT_DIR: ${CHROMLER_DEPLOYMENT_DIR:-${PWD:-.}}
+  volumes:
+    - *config
+    - type: bind
+      source: ${BROWSER_WIREGUARD_CONFIG:-./secrets/wireguard.conf}
+      target: /run/secrets/browser.conf
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${HTTP_WIREGUARD_CONFIG:-${BROWSER_WIREGUARD_CONFIG:-./secrets/wireguard.conf}}
+      target: /run/secrets/http.conf
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ./compose.yaml
+      target: /run/chromler-deployment/compose.yaml
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${CHROMLER_DEPLOYMENT_DIR:-${PWD:-.}}/compose.yaml
+      target: /run/chromler-deployment/claimed-compose.yaml
+      read_only: true
+      bind:
+        create_host_path: false
+    - chromler-state:/app/state
+    - browser-control:/browser-control
+    - wireguard-config:/browser-config
+    - http-wireguard-config:/http-config
+    - vpn-status:/browser-status:ro
+    - http-vpn-status:/http-status
+    - http-vpn-health:/http-health
+  read_only: true
+  cap_drop: [ALL]
+  # Offline setup assigns owner-only control credentials to the runtime UID.
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+  security_opt: ['no-new-privileges:true']
+  restart: 'no'
+
+x-vpn: &vpn
+  image: qmcgaw/gluetun:v3.41.3@sha256:fa19cc76b2af13d57a8d3dc3066f2ada061b1c761b8aecf989b3877c0486e027
+  entrypoint: ['/bin/sh', '/gluetun/wireguard/start.sh']
+  cap_add: [NET_ADMIN]
+  devices: ['/dev/net/tun:/dev/net/tun']
+  environment:
+    TZ: ${TZ:-UTC}
+  sysctls:
+    net.ipv6.conf.all.disable_ipv6: '1'
+  restart: always
+  logging:
+    driver: local
+  healthcheck: &vpn-health
+    test: ['CMD', '/gluetun-entrypoint', 'healthcheck']
+    interval: ${VPN_HEALTH_INTERVAL:-10s}
+    timeout: ${VPN_HEALTH_TIMEOUT:-5s}
+    retries: ${VPN_HEALTH_RETRIES:-3}
+    start_period: ${VPN_HEALTH_START_PERIOD:-30s}
+
+services:
+  vpn-config:
+    <<: *setup
+    command: ['browser']
+
+  vpn:
+    <<: *vpn
+    volumes:
+      - wireguard-config:/gluetun/wireguard:ro
+      - vpn-status:/run/vpn-status
+    ports:
+      - '127.0.0.1:${CHROMLER_API_PORT:-3000}:3000/tcp'
+      - '127.0.0.1:${HTTP_STATUS_PORT:-3002}:3002/tcp'
+    depends_on:
+      vpn-config:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *runtime
+    network_mode: service:vpn
+    volumes:
+      - *config
+      # Use Gluetun DNS inside the shared VPN namespace.
+      - type: bind
+        source: ./resolv.conf
+        target: /etc/resolv.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - browser-installations:/app/browsers
+      - browser-control:/run/browser-control:ro
+      - chromler-state:/app/state
+      - vpn-status:/run/vpn-status:ro
+      - http-vpn-status:/run/http-vpn-status:ro
+      - http-vpn-health:/run/http-vpn-health
+    read_only: true
+    tmpfs: ['/tmp:size=512m,mode=1777']
+    shm_size: 256mb
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    pids_limit: 256
+    mem_limit: 2g
+    entrypoint: ['/usr/bin/tini', '--', 'flock', '-n', '-F', '/app/state', 'node', '/app/build/worker.js']
+    command: []
+    depends_on:
+      vpn:
+        condition: service_healthy
+    environment:
+      WORKER_HEALTH_REQUEST_TIMEOUT_MS: ${WORKER_HEALTH_REQUEST_TIMEOUT_MS:-4000}
+    stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-30s}
+    restart: always
+    logging:
+      driver: local
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          'fetch("http://127.0.0.1:3000/healthz", {signal: AbortSignal.timeout(Number(process.env.WORKER_HEALTH_REQUEST_TIMEOUT_MS || 4000))}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))',
+        ]
+      interval: ${WORKER_HEALTH_INTERVAL:-10s}
+      timeout: ${WORKER_HEALTH_TIMEOUT:-5s}
+      retries: ${WORKER_HEALTH_RETRIES:-3}
+      start_period: ${WORKER_HEALTH_START_PERIOD:-30s}
+
+  http-vpn-config:
+    <<: *setup
+    profiles: [http]
+    command: ['http']
+
+  http-vpn:
+    <<: *vpn
+    profiles: [http]
+    volumes:
+      - http-wireguard-config:/gluetun/wireguard:ro
+      - http-vpn-status:/run/vpn-status
+      - http-vpn-health:/run/http-vpn-health
+    ports: ['127.0.0.1:${HTTP_PROXY_PORT:-8888}:8888/tcp']
+    healthcheck:
+      <<: *vpn-health
+      test: ['CMD', '/bin/sh', '/gluetun/wireguard/health.sh']
+    depends_on:
+      http-vpn-config:
+        condition: service_completed_successfully
+
+  http-vpn-check:
+    <<: *runtime
+    profiles: [http-check]
+    network_mode: service:http-vpn
+    volumes:
+      - *config
+      - chromler-state:/app/state
+      - http-vpn-status:/run/http-vpn-status:ro
+      - http-vpn-health:/run/http-vpn-health
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    # Share metadata deadlines with the worker under the same kernel lock.
+    entrypoint: ['/usr/bin/tini', '--', 'flock', '-n', '-F', '/app/state', 'node', '/app/build/http-vpn-check.js']
+    command: []
+    restart: 'no'
+
+volumes:
+  browser-control:
+  browser-installations:
+  wireguard-config:
+  http-wireguard-config:
+  vpn-status:
+  http-vpn-status:
+  http-vpn-health:
+  chromler-state:

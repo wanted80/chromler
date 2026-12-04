@@ -1,0 +1,44 @@
+{
+    "$schema": "./node_modules/oxfmt/configuration_schema.json",
+    "tabWidth": 2,
+    "semi": false,
+    "singleQuote": true,
+    "singleAttributePerLine": true,
+    "printWidth": 120,
+    "overrides": [
+        {
+            "files": ["**/*.json"],
+            "options": {
+                "tabWidth": 4
+            }
+        }
+    ],
+    "endOfLine": "lf",
+    "sortImports": false,
+    "sortPackageJson": false,
+    "ignorePatterns": [
+        "node_modules/",
+        ".pnpm-store/",
+        "build/",
+        "dist/",
+        "coverage/",
+        "state/",
+        "secrets/",
+        ".env",
+        ".env.*",
+        "*.conf",
+        "*.ovpn",
+        "*.key",
+        "config.jsonc",
+        ".codex/",
+        ".agents/",
+        "config.example.jsonc",
+        "config.schema.json",
+        "pnpm-lock.yaml",
+        ".devcontainer/devcontainer-lock.json",
+        ".release-please-manifest.json",
+        "CHANGELOG.md",
+        "reports/",
+        "AGENTS.md"
+    ]
+}

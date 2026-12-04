@@ -1,0 +1,21 @@
+{
+    "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+    "release-type": "node",
+    "include-component-in-tag": false,
+    "packages": {
+        ".": {
+            "extra-files": [
+                "src/chromler.ts",
+                "Dockerfile",
+                "compose.yaml",
+                ".env.example",
+                "cli/Cargo.toml",
+                {
+                    "type": "toml",
+                    "path": "cli/Cargo.lock",
+                    "jsonpath": "$.package[?(@.name.value=='chromler-cli')].version"
+                }
+            ]
+        }
+    }
+}

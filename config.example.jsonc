@@ -1,0 +1,501 @@
+// Authoritative service reference for development and standalone deployment.
+// For a new source checkout, copy this to config.jsonc and choose providers and countries.
+// For an installed deployment, add selected settings to your existing config.jsonc.
+// .env selects Docker images, mounts, localhost ports, Compose profiles and container TZ.
+// Validate with chromler validate or node build/runtime-config.js config.jsonc.
+// See docs/configuration.md for apply procedures. Keep credentials in runtime secret files.
+// Fixed VPN safeguards: IPv4 full tunnel, firewall on, VPN-local DNS, native recovery,
+// private control/health endpoints, proxy request logging off, no Docker socket or direct fallback.
+{
+  // Configuration format version; required integer, only 1 is accepted. No omission or automatic migration.
+  // Validate the whole file before applying any service group.
+  "version": 1,
+  // Timeouts for offline VPN setup and the host CLI readiness wait. These settings take effect the next time
+  // a command runs setup or waits for services.
+  "setup": {
+    // How long offline VPN setup waits for the shared lock before failing. The lock prevents browser and
+    // HTTP VPN setup from writing configuration concurrently. Default is 10000 ms.
+    "lockTimeoutMs": 10000,
+    // How often offline VPN setup checks whether the shared lock is available. Must be at most
+    // lockTimeoutMs. Default is 50 ms.
+    "lockPollIntervalMs": 50,
+    // How long the host CLI waits for service readiness or VPN verification during lifecycle commands. The
+    // CLI rounds up to whole seconds. Default is 120000 ms.
+    "serviceWaitTimeoutMs": 120000,
+  },
+  // Timeouts for the worker’s HTTP VPN status listener and its local requests to the independent HTTP VPN.
+  // Recreate the worker after edits.
+  "httpStatus": {
+    // Time allowed to resolve the http-vpn Compose service through Docker DNS. Used before local VPN status
+    // checks and before external metadata requests through its proxy. Default is 1000 ms.
+    "dnsTimeoutMs": 1000,
+    // Time allowed for each local health or metadata response from the HTTP VPN, including the response
+    // body. Default is 2000 ms.
+    "readTimeoutMs": 2000,
+    // Time allowed for a client to send complete request headers to the HTTP VPN status listener. Must be at
+    // most requestTimeoutMs. Default is 5000 ms.
+    "headersTimeoutMs": 5000,
+    // Time allowed for the HTTP VPN status listener to receive an entire client request. The worker’s local
+    // VPN reads use readTimeoutMs. Default is 5000 ms.
+    "requestTimeoutMs": 5000,
+    // Idle time the HTTP VPN status listener allows on a reusable connection after sending a response.
+    // Default is 2000 ms.
+    "keepAliveTimeoutMs": 2000,
+  },
+  // Independent provider WireGuard pools. Required object. Credentials belong only in read-only secret
+  // mounts selected by .env, never here. Sharing an account differs from sharing a WireGuard identity. Both
+  // generated/status volumes must remain separate.
+  "vpns": {
+    // Browser VPN settings. Required object with explicit provider and countries; other omitted settings use
+    // child defaults. Regenerate this VPN setup and recreate its VPN after edits. Browser VPN replacement
+    // also requires worker reattachment.
+    "browser": {
+      // Native WireGuard provider; required lowercase identifier even when this tunnel is disabled. Choose
+      // airvpn, fastestvpn, ivpn, mullvad, nordvpn, protonvpn, surfshark or windscribe. No default is
+      // assumed on omission. Credentials must match this provider; regenerate and recreate the VPN after
+      // edits.
+      "provider": "airvpn",
+      // Eligible provider countries; required array of 1–100 unique catalog names, default/example
+      // ["Netherlands"]. Omission and empty are invalid. Country matching is case insensitive. Shared
+      // WireGuard identities require explicit disjoint countries, including the other VPN’s currently
+      // applied and staged pools. Separate device identities may overlap. Additional filters intersect these
+      // countries; an empty eligible pool fails closed. Regenerate and recreate this VPN. Browser countries
+      // require profile mappings: Austria, Belgium, Bulgaria, Czech Republic, Estonia, Germany, Ireland,
+      // Latvia, Netherlands, Norway, Romania, Serbia, Spain, Sweden, Switzerland, United Kingdom. Known
+      // aliases and country codes are normalized to catalog names; duplicate aliases are rejected. HTTP
+      // countries remain independent.
+      "countries": ["Netherlands"],
+      // Optional catalog region filter (AirVPN, IVPN, NordVPN, Surfshark and Windscribe only); array of
+      // 0–100 names, default []. Empty or omission adds no region restriction. Values must remain within
+      // selected countries; filters intersect, reducing recovery choices. Regenerate and recreate this VPN.
+      "regions": [],
+      // Optional catalog city filter; array of 0–100 names, default []. Empty or omission adds no city
+      // restriction. Cities outside the selected countries leave no eligible server. Narrow pools reduce
+      // availability. Regenerate and recreate this VPN.
+      "cities": [],
+      // Optional catalog server names (AirVPN and Proton VPN only); array of 0–100 names, default []. Empty
+      // or omission permits all servers matching the other filters. A single name prevents recovery to
+      // another server; country constraints still apply. Regenerate and recreate this VPN.
+      "names": [],
+      // Optional catalog server hostnames; array of 0–100 names, default []. Empty or omission adds no
+      // hostname restriction. This is the narrowest filter; removed hosts can make the pool unavailable
+      // after an update. Countries still apply. Regenerate and recreate this VPN.
+      "hostnames": [],
+      // Native Gluetun tunnel recovery. Object; omission uses child defaults. Request-configured browser
+      // status recovery uses the authenticated control API; other site denials do not trigger tunnel
+      // changes. Regenerate and recreate this VPN after changes.
+      "recovery": {
+        // Keep failed-tunnel recovery enabled; boolean, default and only accepted value true. False is
+        // rejected. Gluetun reconnects only this VPN within its eligible pool; no transfer to the other VPN
+        // or direct fallback. Site cooldowns survive recovery. Regenerate and recreate this VPN.
+        "automatic": true,
+      },
+      // Provider catalog refresh policy. Object; omission uses child defaults. Refreshes use this VPN and do
+      // not intentionally rotate a healthy connection. Regenerate and recreate this VPN.
+      "serverUpdates": {
+        // Catalog refresh interval; integer hours, default 24, range 1–168. Zero is rejected to preserve
+        // automatic updates. Shorter intervals add provider/DNS traffic. Filters remain in force after
+        // updates; unavailable pools fail closed. Regenerate and recreate this VPN.
+        "intervalHours": 24,
+        // Minimum catalog size retained by an update; integer percent, default 80, range 1–100. Zero is
+        // invalid. Gluetun rejects unexpectedly small catalogs; higher values can reject legitimate
+        // removals. Regenerate and recreate this VPN.
+        "minRatio": 80,
+      },
+    },
+    // Optional HTTP transport VPN. Required configuration object with explicit provider and countries; other
+    // omitted settings use child defaults. Enabling it also requires Compose profile http. Changes affect
+    // HTTP setup/VPN only unless changing shared country pools.
+    "http": {
+      // Enable HTTP VPN configuration generation, the worker-hosted HTTP status endpoint and terminal
+      // status; boolean, default false. Apply the HTTP group to start or stop the HTTP VPN. Compose uses the
+      // http profile. The worker reads the applied HTTP country pool on each status request.
+      "enabled": false,
+      // Native WireGuard provider; required lowercase identifier even when this tunnel is disabled. Choose
+      // airvpn, fastestvpn, ivpn, mullvad, nordvpn, protonvpn, surfshark or windscribe. No default is
+      // assumed on omission. Credentials must match this provider; regenerate and recreate the VPN after
+      // edits.
+      "provider": "airvpn",
+      // Eligible provider countries; required array of 1–100 unique catalog names, default/example
+      // ["Sweden"]. Omission and empty are invalid. Country matching is case insensitive. Shared WireGuard
+      // identities require explicit disjoint countries, including the other VPN’s currently applied and
+      // staged pools. Separate device identities may overlap. Additional filters intersect these countries;
+      // an empty eligible pool fails closed. Regenerate and recreate this VPN.
+      "countries": ["Sweden"],
+      // Optional catalog region filter (AirVPN, IVPN, NordVPN, Surfshark and Windscribe only); array of
+      // 0–100 names, default []. Empty or omission adds no region restriction. Values must remain within
+      // selected countries; filters intersect, reducing recovery choices. Regenerate and recreate this VPN.
+      "regions": [],
+      // Optional catalog city filter; array of 0–100 names, default []. Empty or omission adds no city
+      // restriction. Cities outside the selected countries leave no eligible server. Narrow pools reduce
+      // availability. Regenerate and recreate this VPN.
+      "cities": [],
+      // Optional catalog server names (AirVPN and Proton VPN only); array of 0–100 names, default []. Empty
+      // or omission permits all servers matching the other filters. A single name prevents recovery to
+      // another server; country constraints still apply. Regenerate and recreate this VPN.
+      "names": [],
+      // Optional catalog server hostnames; array of 0–100 names, default []. Empty or omission adds no
+      // hostname restriction. This is the narrowest filter; removed hosts can make the pool unavailable
+      // after an update. Countries still apply. Regenerate and recreate this VPN.
+      "hostnames": [],
+      // Native Gluetun tunnel recovery. Object; omission uses child defaults. Request-configured browser
+      // status recovery uses the authenticated control API; other site denials do not trigger tunnel
+      // changes. Regenerate and recreate this VPN after changes.
+      "recovery": {
+        // Keep failed-tunnel recovery enabled; boolean, default and only accepted value true. False is
+        // rejected. Gluetun reconnects only this VPN within its eligible pool; no transfer to the other VPN
+        // or direct fallback. Site cooldowns survive recovery. Regenerate and recreate this VPN.
+        "automatic": true,
+      },
+      // Provider catalog refresh policy. Object; omission uses child defaults. Refreshes use this VPN and do
+      // not intentionally rotate a healthy connection. Regenerate and recreate this VPN.
+      "serverUpdates": {
+        // Catalog refresh interval; integer hours, default 24, range 1–168. Zero is rejected to preserve
+        // automatic updates. Shorter intervals add provider/DNS traffic. Filters remain in force after
+        // updates; unavailable pools fail closed. Regenerate and recreate this VPN.
+        "intervalHours": 24,
+        // Minimum catalog size retained by an update; integer percent, default 80, range 1–100. Zero is
+        // invalid. Gluetun rejects unexpectedly small catalogs; higher values can reject legitimate
+        // removals. Regenerate and recreate this VPN.
+        "minRatio": 80,
+      },
+    },
+  },
+  // Persistent browser worker settings. Required object. Apply chromler-only edits by recreating worker.
+  // Safeguards: serial execution, bounded internal retries, headless by default, no request-specific proxy,
+  // VPN health checks before jobs, IPv4 kill switch and VPN DNS. POST /crawl requires url (≤8192 characters)
+  // and allowedOrigins (1–100 unique public HTTPS origins, including the target and permitted redirects).
+  // Optional extraBlockStatuses contains 0–100 unique integer statuses 400–599, excluding fixed 403/429;
+  // omission or [] adds no extra blocked statuses or response-triggered rotation. With
+  // chromler.vpnRotation.enabled, matches request shared tunnel recovery and bounded retry of the original
+  // URL; otherwise matches return SITE_BLOCKED. Matches apply only to allowed main-document origins. Fixed
+  // 403/challenge errors, 429 cooldowns and Retry-After remain mandatory. Cooldowns cover original and
+  // responding redirect origins and survive restarts and changes to request lists. Request permissions
+  // remain per request; rotation statuses do not authorize target access. expectedSelector (nonempty CSS
+  // ≤1024 characters; images cannot satisfy it) and timeoutMs (integer from 1000 to maxRequestTimeoutMs,
+  // defaults to navigationTimeoutMs) are optional. Request bodies ≤16 KiB; HTML and decompressed images ≤5
+  // MiB; cancellation closes the active page. Main image/* responses, including SVG, return image bytes;
+  // JSON requests receive base64 content with encoding and contentType. HTML response contracts remain
+  // unchanged.
+  "chromler": {
+    // Total time for an accepted crawl, including queueing, browser startup, site cooldowns, recovery and
+    // retries. Must cover maxRequestTimeoutMs plus processingAllowanceMs. Default is 420000 ms.
+    "crawlDeadlineMs": 420000,
+    // Default navigation timeout; integer milliseconds, default 45000, minimum 1000. Must not exceed
+    // maxRequestTimeoutMs. Each attempt is bounded by the remaining accepted crawl deadline. Restart worker.
+    "navigationTimeoutMs": 45000,
+    // Maximum request timeoutMs; integer milliseconds, default 60000, minimum 1000. The total crawl deadline
+    // must cover this plus processingAllowanceMs. Restart worker.
+    "maxRequestTimeoutMs": 60000,
+    // Extra time per crawl attempt for rendering and reading content beyond its navigation timeout. The
+    // remaining crawlDeadlineMs caps the attempt. Default is 15000 ms.
+    "processingAllowanceMs": 15000,
+    // Maximum crawl attempts per accepted job, including the initial attempt and any retry. A failed
+    // replacement browser launch can consume an attempt. Default is 3.
+    "maxNavigationAttempts": 3,
+    // How often the worker checks queued jobs for expiration and starts the next eligible job. Default is
+    // 100 ms.
+    "schedulerIntervalMs": 100,
+    // Delay advertised in Retry-After when the worker rejects a request because its queue is full. Default
+    // is 2000 ms.
+    "queueFullRetryMs": 2000,
+    // Minimum cooldown after HTTP 429. The worker honors a longer Retry-After and persists the resulting
+    // cooldown. Default is 60000 ms.
+    "rateLimitCooldownMs": 60000,
+    // Timeouts for the crawl API, private operator socket and worker shutdown. Recreate the worker after
+    // edits.
+    "http": {
+      // Time allowed for the crawl API to receive an entire HTTP request. After acceptance, the crawl uses
+      // crawlDeadlineMs. Default is 15000 ms.
+      "requestTimeoutMs": 15000,
+      // Time allowed to receive complete HTTP headers. Must be at most requestTimeoutMs. The private
+      // operator socket caps this at controlTimeoutMs. Default is 10000 ms.
+      "headersTimeoutMs": 10000,
+      // Idle time allowed on a reusable HTTP connection after the crawl API or private operator socket sends
+      // a response. Default is 5000 ms.
+      "keepAliveTimeoutMs": 5000,
+      // Time limit for a command through the private operator socket. Caps the optional wait for VPN
+      // verification. Default is 900000 ms.
+      "controlTimeoutMs": 900000,
+      // Grace period for the worker to close listeners and clean up after a termination signal before
+      // forcing exit. Default is 25000 ms.
+      "shutdownTimeoutMs": 25000,
+    },
+    // Optional shared browser tunnel recovery. Disabled until enabled. Each request supplies optional
+    // extraBlockStatuses; omission or [] never rotates in response to a website. Site state survives
+    // recovery.
+    "vpnRotation": {
+      // Enable chromler-owned tunnel recovery, default false. Use authenticated loopback control; restart
+      // worker.
+      "enabled": false,
+      // Total time for one shared browser VPN recovery cycle. Must cover tunnelSettleMs, reconnectTimeoutMs
+      // and two controlTimeoutMs intervals. Default is 330000 ms.
+      "cycleTimeoutMs": 330000,
+      // Quiet interval after confirmed browser tunnel shutdown before starting another connection; integer
+      // milliseconds, default 240000 (four minutes), minimum 1. Conservative margin, not a guaranteed
+      // provider account-slot release time. The absolute deadline and reserved duration survive worker
+      // restarts, backoff and shorter configuration edits. Unexpected tunnel starts reset the interval.
+      // Restart worker; the recovery cycle must cover settlement, reconnection and two control requests.
+      "tunnelSettleMs": 240000,
+      // Maximum tunnel reselections in one shared recovery cycle. The remaining cycle time can limit how
+      // many fit, and the count survives worker restarts. Default is 3.
+      "maxReselections": 3,
+      // Maximum shared recovery cycles per exact origin without a successful crawl, default 3. Individual
+      // tunnel reselections do not count as separate cycles. Persisted across URLs and restarts; exhaustion
+      // returns SITE_VPN_RECOVERY_EXHAUSTED and stops that origin temporarily.
+      "maxOriginRecoveryCycles": 3,
+      // Timed origin stop after recovery exhaustion in milliseconds, default 86400000 (24 hours). Absolute
+      // deadlines survive restarts and configuration edits; longer upstream Retry-After still applies. The
+      // budget renews after this stop expires, without manual resume.
+      "originFailureCooldownMs": 86400000,
+      // Time allowed to confirm tunnel health and independently verify the browser VPN exit after
+      // reconnection. Must fit within cycleTimeoutMs. Default is 60000 ms.
+      "reconnectTimeoutMs": 60000,
+      // Time between tunnel status, health or pending verification checks during recovery. Must be at most
+      // reconnectTimeoutMs. Default is 1000 ms.
+      "pollIntervalMs": 1000,
+      // Wait before another reselection in the same recovery cycle when the previous reconnection was
+      // unusable. Default is 5000 ms.
+      "reselectionDelayMs": 5000,
+      // Wait after a recovery failure before the worker can resume recovery. The retry deadline survives
+      // worker restarts. Default is 300000 ms.
+      "backoffMs": 300000,
+      // Minimum site cooldown after a main-document response triggers configured recovery. A longer
+      // Retry-After takes precedence. Default is 300000 ms.
+      "cooldownMs": 300000,
+      // How long the worker remembers a browser exit IP rejected by an origin. While the record is valid,
+      // crawls to that origin cannot use that IP. Default is 86400000 ms.
+      "rejectedExitRetentionMs": 86400000,
+      // Time allowed for one authenticated Gluetun control request to read, stop or start the browser VPN
+      // tunnel. Default is 5000 ms.
+      "controlTimeoutMs": 5000,
+    },
+    // Persistent Chrome for Testing Stable updates. Downloads and activation are separate. All commands use
+    // the worker local control socket; restart worker after configuration edits.
+    "browserUpdates": {
+      // Enable coordinated browser downloads, activation and rollback. Boolean, default true. Set false to
+      // turn off browser updates and their scheduler. Restart worker after edits.
+      "enabled": true,
+      // Enable scheduled updates. Boolean, default true. Scheduling requires browser updates to be enabled.
+      // Set false to keep manual updates only. Busy or missed windows are skipped. Restart worker after
+      // edits.
+      "automatic": true,
+      // Length of the browser activation window from the configured weekday and local start time. The window
+      // must end by local midnight. Default is 900000 ms.
+      "windowMs": 900000,
+      // Total maintenance budget for draining work, checking and activating a browser, and reserving
+      // rollback time. Must cover drainTimeoutMs, compatibilityTimeoutMs and rollbackTimeoutMs. Default is
+      // 300000 ms.
+      "interruptionMs": 300000,
+      // Time budget for verifying the VPN, retrieving the Chrome for Testing manifest and downloading a
+      // candidate for staging. Default is 300000 ms.
+      "downloadTimeoutMs": 300000,
+      // Time allowed for an active crawl to finish before browser maintenance proceeds. If the drain times
+      // out, queued jobs resume with the current browser. Default is 120000 ms.
+      "drainTimeoutMs": 120000,
+      // Time allowed for a candidate browser to pass local compatibility checks before activation. Default
+      // is 60000 ms.
+      "compatibilityTimeoutMs": 60000,
+      // Time reserved to restore the previous browser if activation fails, including when activation was
+      // cancelled. Default is 60000 ms.
+      "rollbackTimeoutMs": 60000,
+      // How often the automatic updater checks whether the activation window is open and the worker is idle.
+      // Default is 30000 ms.
+      "pollIntervalMs": 30000,
+      // ISO activation weekday, Monday=1 through Friday=5; integer, default Thursday=4. Weekends are
+      // excluded. Busy or missed automatic windows are skipped; restart worker after schedule edits.
+      "weekday": 4,
+      // Local activation window start in HH:mm; string, default 07:00 in the configured timezone. The window
+      // must finish before midnight. Restart worker after schedule edits.
+      "time": "07:00",
+      // IANA activation schedule timezone; string, default Europe/Rome. Daylight saving is handled in local
+      // time and persisted window dates prevent duplicate activation. Restart worker after schedule edits.
+      "timezone": "Europe/Rome",
+    },
+    // Browser lifecycle and rendering. Object; omission uses child defaults. Contexts retain cookies only in
+    // memory per origin; no cookies enter diagnostics. Restart worker after edits.
+    "browser": {
+      // Time allowed to launch Chromium and, in headed mode, start its private X display. Default is 30000
+      // ms.
+      "launchTimeoutMs": 30000,
+      // Time allowed for a single Chromium DevTools protocol call. Navigation, page reads and crawl
+      // deadlines can impose shorter limits. Default is 180000 ms.
+      "protocolTimeoutMs": 180000,
+      // Grace period for closing a page or Chromium before terminating the browser process. Default is 5000
+      // ms.
+      "closeTimeoutMs": 5000,
+      // Time allowed for Chromium to report usable window dimensions while applying the browser profile.
+      // Default is 5000 ms.
+      "windowTimeoutMs": 5000,
+      // Maximum time for each HTML read and the optional document-complete wait; integer milliseconds,
+      // default 10000. A stalled HTML read fails the attempt so the worker can retry within its existing
+      // limits. The document-complete wait remains optional. Bounded by the remaining crawl deadline.
+      // Restart worker after edits.
+      "documentTimeoutMs": 10000,
+      // How long network activity must stay idle for the optional page-settling check to succeed.
+      // networkIdleTimeoutMs caps the overall wait. Default is 500 ms.
+      "networkIdleTimeMs": 500,
+      // Base delay before retrying a transient crawl failure. Site pacing and Retry-After can postpone the
+      // next attempt. Must be at most maxRetryDelayMs. Default is 1000 ms.
+      "retryDelayMs": 1000,
+      // Largest upstream Retry-After for which a transient HTTP error may be retried in the same crawl. A
+      // longer delay still applies to future jobs. Default is 30000 ms.
+      "maxRetryDelayMs": 30000,
+      // Run Chrome headless; boolean, default true. False starts real headed Chrome on a private Xvfb
+      // display inside the container. Native profiles report the actual browser environment; headed mode
+      // does not guarantee diagnostic acceptance. Restart worker after edits.
+      "headless": true,
+      // Explicitly select ANGLE/SwiftShader CPU rendering; boolean, default false. Useful for headed
+      // compatibility checks in GPU-less containers, with additional CPU usage and weaker GPU-process
+      // isolation. Native mode reports the actual software renderer. Enable only for trusted permitted
+      // content; restart worker after edits.
+      "softwareRendering": false,
+      // Automatic browser profile; string, default windows. Accepts windows, macos or native. Native uses
+      // the actual runtime OS and GPU instead of a copied hardware identity. The verified browser VPN
+      // country selects locale, navigator languages, Accept-Language and timezone from 16 European mappings,
+      // with stable IDs such as windows-nl, macos-nl and native-nl. Country changes replace Chrome between
+      // jobs and retain site cooldowns. Missing or inconsistent VPN metadata returns recoverable HTTP 503
+      // VPN_UNAVAILABLE before target access. Apply browser VPN configuration before starting the worker;
+      // profile-only edits require worker recreation.
+      "os": "windows",
+      // Chromium executable absolute path inside the image; string, default /usr/bin/chromium. Empty is
+      // invalid. The service passes this explicitly and does not use PUPPETEER_EXECUTABLE_PATH overrides.
+      // Changing binaries may affect fingerprint compatibility; mount/build the binary first, then restart
+      // worker.
+      "executablePath": "/usr/bin/chromium",
+      // Resource types aborted before download; array, default ["image","media"] blocks embedded page
+      // assets. Direct image documents submitted as the job URL still download. Empty permits all resources
+      // and can increase bandwidth/memory. Accepted values are the Chromium resource types in the schema.
+      // Blocking document/script/styles/fonts can break content or change rendering. Restart worker.
+      "blockedResourceTypes": ["image","media"],
+      // Maximum optional network-idle wait after document settlement; integer milliseconds, default 5000,
+      // range 1–30000. Zero is invalid. Idle time is configurable via networkIdleTimeMs; timeout is
+      // tolerated. Larger values increase latency, still subject to the total crawl deadline.
+      // documentTimeoutMs controls the optional document-complete wait. Restart worker.
+      "networkIdleTimeoutMs": 5000,
+      // Maximum retained origin contexts per browser; integer count, default 8, range 1–32. Zero is invalid.
+      // The oldest context is closed at capacity; smaller limits discard sessions sooner and reduce memory.
+      // Browser recycling clears all contexts. Restart worker.
+      "maxContexts": 8,
+    },
+    // Minimum delay after a job before another job for the same origin; integer milliseconds, default 2000,
+    // range 0–3600000. Zero disables pacing only, never cooldowns. Pacing waits count against the total
+    // crawl deadline; higher values reduce throughput. Restart worker.
+    "minIntervalMs": 2000,
+    // Waiting job capacity, excluding the active job; integer count, default 20, range 1–100. Zero is
+    // invalid. Full queues return QUEUE_FULL without target requests; more waiting jobs consume client
+    // connections. Restart worker.
+    "maxQueue": 20,
+    // Maximum ordinary queue wait; recovery, maintenance and site cooldown waits are excluded but count
+    // toward crawlDeadlineMs; integer milliseconds, default 60000, range 1000–300000. Zero is invalid.
+    // Expired jobs never navigate; client deadlines need this delay plus crawl time. Restart worker.
+    "queueTimeoutMs": 60000,
+    // Recycle Chromium after this many attempted navigations; integer count, default 100, range 1–10000.
+    // Zero is invalid. Recycling happens between jobs, also after disconnection; it clears in-memory browser
+    // sessions but preserves site cooldowns. Lower counts add launch latency. Restart worker.
+    "maxJobsPerBrowser": 100,
+    // Persistent site cooldown and pacing JSON file; absolute path under /app/state, default
+    // /app/state/sites.json. Omission uses default; empty is invalid and cannot disable persistence. Shared
+    // exit lookup cooldowns use a sibling file with the .vpn-lookup suffix; metadata pacing and retry
+    // deadlines use .vpn-metadata. Recovery uses a sibling .recovery file and the owner-only command socket
+    // uses .sock. Keep all state files and their named volume across upgrades; one worker owns them. Only
+    // the current complete state format is accepted; no state conversion is performed. Unreadable/corrupt
+    // state or failed writes stop work. Moving the path requires preserving all state files. Restart worker.
+    "statePath": "/app/state/sites.json",
+    // Independent browser exit validation. Object; omission uses child defaults. Fixed local health endpoint
+    // 127.0.0.1:9999 and provider file /run/vpn-status/ip; external lookup is https://api.ipify.org through
+    // the browser VPN. Cached country metadata is read from loopback GET
+    // http://127.0.0.1:8000/v1/publicip/ip, must match the verified IP and browser country pool, and is
+    // checked before each job. Dashboard reads cached evidence only and never calls this check.
+    "exitVerification": {
+      // Time allowed for the worker to read Gluetun’s local browser VPN health endpoint, including during
+      // tunnel recovery. Default is 3000 ms.
+      "healthTimeoutMs": 3000,
+      // Time allowed for one independent browser exit IP lookup. If vpnMetadata.requestTimeoutMs is shorter,
+      // it takes precedence. Default is 10000 ms.
+      "lookupTimeoutMs": 10000,
+      // Time allowed to read the browser VPN’s cached public IP and country from Gluetun’s local control
+      // API. Default is 3000 ms.
+      "metadataTimeoutMs": 3000,
+      // Minimum shared cooldown when a metadata service refuses access, rate-limits a request or sends a
+      // challenge header. A longer Retry-After takes precedence. Default is 60000 ms.
+      "deniedCooldownMs": 60000,
+      // Minimum interval between background worker readiness checks. Accepted jobs still check VPN health
+      // before access. Default is 10000 ms.
+      "statusIntervalMs": 10000,
+      // Optional extra IPv4 exit restriction; array of 0–100 IPs, default []. Empty allows any independently
+      // verified exit matching Gluetun’s reported address. A nonempty list must include every possible
+      // eligible exit after reselection/updates or jobs fail closed. It does not steer VPN selection.
+      // Restart worker.
+      "expectedIps": [],
+      // IPv4 exits to reject, usually the host’s ordinary public addresses; array of 0–100 IPs, default [].
+      // Empty adds no restriction. Must not overlap expectedIps. VPN verification and kill switch still
+      // apply. Restart worker.
+      "forbiddenIps": [],
+      // Cache lifetime for successful independent exit checks; integer milliseconds, default 60000, range
+      // 0–300000. Zero checks on every guarded request and adds external traffic/latency. Local health is
+      // always checked, and a changed provider IP invalidates the cache immediately. Failed revalidation
+      // cannot extend the successful cache lifetime. Denials/challenges impose the configured
+      // deniedCooldownMs persisted cooldown, default 60000 milliseconds; longer Retry-After delays are
+      // preserved across worker restarts and exit changes, and expire automatically. Restart worker.
+      "cacheMs": 60000,
+    },
+    // Automatic metadata recovery for both VPNs. Local health is sampled without external requests. Missing
+    // native metadata is recovered through ipify and ifconfig.co only after sustained health. Recovered
+    // exits expire and are reverified; no tunnel restart or provider-file write occurs. Shared pacing,
+    // Retry-After and retry deadlines persist in .vpn-lookup and .vpn-metadata siblings of statePath.
+    // Restart worker after edits.
+    "vpnMetadata": {
+      // How often the metadata coordinator samples local VPN health and checks for missing metadata. Must be
+      // at most maxAgeMs. Default is 10000 ms.
+      "healthIntervalMs": 10000,
+      // How long a tunnel must stay healthy before the worker falls back to external lookups for missing
+      // Gluetun metadata. Default is 60000 ms.
+      "recoveryDelayMs": 60000,
+      // Interval before rechecking a recovered exit. Must be at most maxAgeMs. Persisted retry deadlines can
+      // postpone a failed recheck. Default is 30000 ms.
+      "revalidateMs": 30000,
+      // Maximum age of a recovered exit without successful verification; at most 60000 milliseconds.
+      "maxAgeMs": 60000,
+      // Total timeout per external request, including its response body; maximum 15000 milliseconds.
+      // Responses are limited to 16 KiB.
+      "requestTimeoutMs": 15000,
+      // Initial backoff before retrying a failed external metadata verification for a VPN role. It grows
+      // after repeated failures and must be at most retryMaxMs. Default is 60000 ms.
+      "retryInitialMs": 60000,
+      // Maximum calculated backoff between failed metadata verifications. Service pacing, cooldowns and
+      // longer Retry-After delays still take precedence. Default is 300000 ms.
+      "retryMaxMs": 300000,
+      // Minimum interval between requests to the independent exit IP service, shared by both VPN roles and
+      // preserved across worker restarts. Default is 1000 ms.
+      "ipifyIntervalMs": 1000,
+      // Minimum interval between our ifconfig.co requests across both VPNs; cannot be less than one minute.
+      "ifconfigIntervalMs": 60000,
+    },
+  },
+  // On-demand worker observations in the terminal dashboard. Object; omission uses defaults. Observations
+  // are capped at 64 KiB per snapshot and cover one active crawl plus its latest observed outcome. Bodies,
+  // cookies, credentials, headers, screenshots, traces and history are excluded.
+  "debug": {
+    // Navigation timeout for each CreepJS diagnostic page and its page-specific readiness wait. The whole
+    // diagnostic shares chromler.crawlDeadlineMs. Default is 120000 ms.
+    "creepjsTimeoutMs": 120000,
+    // Navigation timeout for the Sannysoft diagnostic page. The diagnostic remains bounded by
+    // chromler.crawlDeadlineMs. Default is 90000 ms.
+    "sannysoftTimeoutMs": 90000,
+    // Time the terminal dashboard waits for a single local diagnostic snapshot, including the response body.
+    // Default is 2000 ms.
+    "httpTimeoutMs": 2000,
+    // How long dashboard observations are retained after the last snapshot request. Polling renews that
+    // window. Default is 3000 ms.
+    "demandRetentionMs": 3000,
+    // Permit worker /debug/snapshot; boolean, default false. False returns 404 and collects nothing. True
+    // collects only on demand from the terminal Diagnostics view or an explicit local GET. Earlier crawl
+    // activity cannot be recovered when attaching mid-crawl. Apply the debug group after edits.
+    "enabled": false,
+    // Terminal dashboard polling interval; integer milliseconds, default 1000, range 1000–5000. The
+    // Diagnostics view requests observations at this interval. Collection expires after
+    // debug.demandRetentionMs without demand.
+    "pollIntervalMs": 1000,
+  },
+}

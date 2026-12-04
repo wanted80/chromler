@@ -1,0 +1,57 @@
+name: Tests
+
+on:
+  # Pull requests use the Container workflow's AMD64/ARM64 jobs.
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build test image with the pinned toolchain
+        run: docker build --pull --target test --tag chromler-test .
+
+      - name: Validate Compose base and development override
+        run: sh scripts/check-compose.sh chromler-test
+
+      - name: Build Rust check image
+        run: docker build --pull --target cli-check --tag chromler-cli-check .
+
+      - name: Verify the Rust CLI offline
+        run: >-
+          docker run --rm --network none chromler-cli-check sh -ec '
+            cargo fmt --check &&
+            cargo test --locked --offline &&
+            cargo check --locked &&
+            cargo clippy --locked --all-targets --all-features -- -D warnings &&
+            RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps &&
+            cargo build --locked --release
+          '
+
+      - name: Check source quality
+        run: >-
+          docker run --rm --network none --read-only --tmpfs /tmp
+          chromler-test sh -c '
+            ./node_modules/.bin/oxlint src/ scripts/ --report-unused-disable-directives-severity error &&
+            ./node_modules/.bin/oxfmt . --check &&
+            node scripts/config-reference.mjs --check &&
+            node build/runtime-config.js config.example.jsonc &&
+            node scripts/release-check.mjs
+          '
+
+      - name: Run tests without external network access
+        run: >-
+          docker run --rm --network none --read-only
+          --tmpfs /tmp:size=512m,mode=1777 --shm-size 256m
+          --cap-drop ALL --security-opt no-new-privileges:true
+          --pids-limit 256 --memory 1g chromler-test

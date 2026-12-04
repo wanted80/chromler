@@ -1,0 +1,286 @@
+# Configuration reference
+
+For installation, applying edits and upgrades, follow the [production operator guide](deployment.md).
+The [generated JSONC example](../config.example.jsonc) and [JSON Schema](../config.schema.json) are the
+complete option reference, including defaults, ranges and interactions. Optional settings may be omitted;
+`version`, both explicit VPN providers and country lists and the `chromler` object are required.
+
+JSONC permits comments and trailing commas. Unknown/duplicate keys and invalid values fail with
+file, line and column information. Services read JSONC at startup. Recreate the affected service to
+apply edits. `.env` controls Docker image references, mounts, ports, health settings and project
+identity. Both source development and the installer use the same [bootstrap template](../.env.example).
+
+The TypeScript schema in [config-schema.ts](../src/config-schema.ts) generates both references. Inside
+the development container, run `pnpm config:reference` after schema changes and `pnpm config:check` to
+verify them. Do not edit generated artifacts by hand.
+
+## Find and apply a setting
+
+On an installed deployment, `chromler config example` prints the annotated reference with defaults
+and allowed values. `chromler config show` prints the saved configuration, and `chromler config edit`
+opens it. Add the keys you want to customize under their matching JSONC sections.
+
+`chromler config list` explains each key. `chromler config describe KEY` returns its schema entry
+with the type, default and limits where defined. `chromler config show --effective` validates the
+saved file using the deployment's local image and prints the resolved settings as JSON, including
+defaults and enabled features. It works with the services stopped. Use `chromler status` to check
+the running deployment.
+
+| What to customize                             | Configuration section                                    | Apply after validation    |
+| --------------------------------------------- | -------------------------------------------------------- | ------------------------- |
+| Browser VPN provider or country pool          | `vpns.browser`                                           | `chromler apply browser`  |
+| Optional HTTP VPN and proxy                   | `vpns.http`                                              | `chromler apply http`     |
+| Browser profile, rendering or request budgets | `chromler.browser` and request settings under `chromler` | `chromler apply chromler` |
+| Browser updates and their schedule            | `chromler.browserUpdates`                                | `chromler apply chromler` |
+| Local diagnostics dashboard                   | `debug`                                                  | `chromler apply debug`    |
+
+Run `chromler validate` before applying changes. For changes across several groups, run `chromler apply`.
+
+## VPN pools and isolation
+
+Provider WireGuard files are runtime mounts. Setup derives identity from the actual WireGuard key; renaming a
+file does not create another identity. Shared identities within the same provider require disjoint explicit country pools,
+including staged and currently applied pools. Distinct device identities can overlap within the
+account's session limit. The browser and HTTP VPN use separate generated/status volumes.
+
+Country, region, city, name and hostname filters intersect. Empty optional filters impose no further
+restriction; a narrow or unavailable pool can prevent recovery. Expected/forbidden exit lists control
+worker acceptance, not server selection. Native Gluetun recovery and catalog refresh remain enabled.
+Keep both kill switches and VPN DNS; no application receives the Docker socket.
+
+Offline setup serializes writes and publishes completed settings with a readiness marker. An interrupted
+setup fails closed. The kernel releases the setup lock when the owning process exits.
+
+The browser control server is loopback-only. The generated `browser-country` role permits cached
+`GET /v1/publicip/ip`; the private `browser-recovery` role authenticates `GET` and `PUT /v1/vpn/status`
+with a runtime-mounted API key. The HTTP VPN has only its country-read role. Neither control server
+is published. Gluetun loads these roles at startup; changing permissions requires `apply browser`.
+See the [upstream control API](https://github.com/qdm12/gluetun-wiki/blob/main/setup/advanced/control-server.md).
+
+### Generated Gluetun settings
+
+Setup permits only the following generated settings; arbitrary environment passthrough is unsupported.
+
+| Output                                                                                    | Source or behavior                                  |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `VPN_SERVICE_PROVIDER`, `VPN_TYPE`                                                        | Configured provider and WireGuard                   |
+| `FIREWALL`, `FIREWALL_INPUT_PORTS`                                                        | Kill switch on; fixed internal listener ports       |
+| `SERVER_COUNTRIES`, `SERVER_REGIONS`, `SERVER_CITIES`, `SERVER_NAMES`, `SERVER_HOSTNAMES` | Intersecting pool filters                           |
+| `HEALTH_RESTART_VPN`, `HEALTH_SERVER_ADDRESS`                                             | Native recovery on; internal health listener        |
+| `UPDATER_PERIOD`, `UPDATER_MIN_RATIO`, `UPDATER_VPN_SERVICE_PROVIDERS`                    | Configured provider catalog refresh policy          |
+| `PUBLICIP_FILE`                                                                           | `/run/vpn-status/ip` in each separate status volume |
+| `HTTPPROXY`, `HTTPPROXY_LISTENING_ADDRESS`                                                | HTTP VPN proxy on port 8888; browser proxy off      |
+| `HTTPPROXY_LOG`, `HTTPPROXY_STEALTH`                                                      | Logging off; identifying proxy headers off          |
+| `HTTP_CONTROL_SERVER_ADDRESS`, `HTTP_CONTROL_SERVER_AUTH_CONFIG_FILEPATH`                 | Fixed local listeners and generated role file       |
+
+WireGuard key/address/MTU/keepalive values come from the mounted source. Provider mode selects the
+peer from its catalog. Source DNS settings and hooks are not executed; Gluetun owns tunnel DNS.
+
+## Automatic worker browser profiles
+
+`chromler.browser.os` selects `windows` (default), `macos` or `native`. Native reports the runtime's
+actual OS/GPU. The verified browser VPN country selects locale, languages, Accept-Language and timezone:
+
+| Country        | Code | Locale | Timezone         |
+| -------------- | ---- | ------ | ---------------- |
+| Austria        | at   | de-AT  | Europe/Vienna    |
+| Belgium        | be   | nl-BE  | Europe/Brussels  |
+| Bulgaria       | bg   | bg-BG  | Europe/Sofia     |
+| Czech Republic | cz   | cs-CZ  | Europe/Prague    |
+| Estonia        | ee   | et-EE  | Europe/Tallinn   |
+| Germany        | de   | de-DE  | Europe/Berlin    |
+| Ireland        | ie   | en-IE  | Europe/Dublin    |
+| Latvia         | lv   | lv-LV  | Europe/Riga      |
+| Netherlands    | nl   | nl-NL  | Europe/Amsterdam |
+| Norway         | no   | nb-NO  | Europe/Oslo      |
+| Romania        | ro   | ro-RO  | Europe/Bucharest |
+| Serbia         | rs   | sr-RS  | Europe/Belgrade  |
+| Spain          | es   | es-ES  | Europe/Madrid    |
+| Sweden         | se   | sv-SE  | Europe/Stockholm |
+| Switzerland    | ch   | de-CH  | Europe/Zurich    |
+| United Kingdom | gb   | en-GB  | Europe/London    |
+
+Country aliases normalize to catalog names; duplicate aliases or unmapped browser countries fail
+validation. HTTP countries are independent. The profile remains fixed during a crawl; a changed country
+replaces Chrome before the next job. Browser replacement clears in-memory contexts and cookies.
+
+`headless: false` starts a private Xvfb display, whose startup is included in the browser launch budget.
+`softwareRendering: true` explicitly selects ANGLE/SwiftShader for GPU-less containers. It adds CPU
+cost and weakens GPU-process isolation, so use it only for trusted permitted content. Native mode
+reports that actual renderer. Browser profiles and diagnostic scores cannot establish that automation
+is undetectable or that a target will permit it.
+
+The worker verifies health, exit and cached country metadata before jobs. With rotation enabled, it
+also reads authenticated tunnel status before accepting a cached exit. An explicit `stopped` response
+invalidates readiness and requests bounded recovery even if health still says healthy. Malformed or
+failed control lookups, independent IP lookup failures, metadata failures and request cancellation
+alone do not authorize tunnel changes. `/status` and `/healthz` read cached readiness and never start
+external checks themselves.
+
+## Automatic VPN metadata recovery
+
+The official Gluetun image remains responsible for both tunnels. One worker metadata coordinator
+samples their local health and applied settings every 10 seconds. Consistent native IP/country data
+is preferred. Healthy native data adds no external lookup beyond the existing browser exit guard
+and explicit operator verification.
+
+After 60 seconds of healthy connectivity with missing metadata, the coordinator verifies IPv4 with
+`https://api.ipify.org` and obtains matching IP/country data from `https://ifconfig.co/json`. Browser
+requests stay in its VPN namespace. HTTP requests use an explicit HTTPS proxy agent through
+`http-vpn:8888`; destination DNS resolves at that proxy, and connection failures have no fallback.
+Malformed, conflicting, disallowed or out-of-pool evidence fails verification.
+
+Recovered exits are reverified every 30 seconds and expire after 60 seconds without success. Country
+information is reused only for the same freshly verified exit and unchanged tunnel evidence. Applied
+settings and provider-file contents, identity/version and absence are checked again before publication;
+observed tunnel changes invalidate in-flight results. Recovery does not restart tunnels or write
+Gluetun files. Native Gluetun metadata can remain empty while the worker reports a verified fallback.
+
+`chromler.vpnMetadata` supplies defaulted timing settings. Each external request has a total timeout
+of at most 15 seconds and a 16 KiB body limit. Failed recovery retries after 60, 120, 240, then 300
+seconds. Shared provider pacing and longer `Retry-After` deadlines survive restarts and exit changes;
+our ifconfig requests are limited to one per minute across both VPNs. Waiting for a provider slot does
+not consume an additional failure attempt. Successful cached metadata is reverified after a worker
+restart. HTTP follows the applied HTTP pool without restarting the browser worker.
+
+Status/dashboard reads use cached evidence and never initiate external lookups. The HTTP success
+contract remains `healthy`, `exitIp`, `country`, `countryCode`; errors retain the existing envelope and
+distinguish tunnel failure, pending metadata and failed verification. Browser `/status`, debug snapshots
+and internal operator status include `vpnMetadata` diagnostics with source, verification time, failure
+reason and next retry. Metadata transition logs do not repeat unchanged healthy state.
+
+With the crawl worker stopped, `chromler check http` uses a one-shot verifier in the HTTP VPN
+namespace. A shared lock gives the worker and the verifier exclusive access to the persisted metadata
+lookup deadlines. The HTTP VPN's Docker health probe records when its healthy period began, so
+short checks can use the same observation period across invocations. A failed probe or tunnel
+container restart resets it. The HTTP verifier also clears the observation when it detects an outage
+between Docker probes.
+
+## Request budgets and browser VPN recovery
+
+The [HTTP reference](service.md) defines request fields, successful responses and terminal errors.
+`extraBlockStatuses` remains per request: omitted/empty lists supply no response-triggered recovery.
+With `chromler.vpnRotation.enabled`, a matching allowed main-document response records a cooldown and
+rejected exit, then joins shared recovery. Other denials and challenges end the crawl. Embedded-resource
+failures retain usable main content and cannot trigger rotation.
+
+One accepted request has a fixed `crawlDeadlineMs` (default 420 seconds). Navigation attempts retry
+the original URL and consume that same budget. Recovery, maintenance, pacing and origin cooldown waits
+are excluded from ordinary `queueTimeoutMs`, but consume the total deadline. Eligible origins can
+proceed while others cool down. Each attempt has its navigation timeout plus processing allowance,
+clamped to the remaining total budget. Caller timeouts must cover that entire interval plus transfers.
+
+Recovery persists its absolute cycle deadline and reselection count before changing the tunnel.
+The default cycle limit is 330 seconds. Each reselection explicitly stops the browser tunnel through
+Gluetun's authenticated API and confirms its stopped status before waiting `tunnelSettleMs` (default
+240 seconds). This quiet interval is a conservative four-minute margin, not a guarantee
+that a provider has released an account session. Keep provider account limits in mind;
+the absolute settlement deadline persists across restarts and configuration changes.
+The reserved interval and absolute start deadline survive worker restarts, failed cycles and shorter
+configuration edits. An unexpected tunnel start during settlement requires another stop and a full
+quiet interval, within the reselection limit. Unknown or failed shutdown confirmation never starts
+a new tunnel. Readiness is checked for up to `reconnectTimeoutMs` (default 60 seconds) after starting.
+Local IP files and cached country metadata can briefly lag behind tunnel startup. Recovery polls pending
+provider evidence within that same reconnection timeout instead of entering the five-minute backoff.
+Independent lookup errors, denials and supplied cooldowns still back off without another tunnel change;
+malformed or disallowed evidence never permits crawling.
+Successful recovery ends immediately after exit verification and browser startup. A cycle that cannot
+fit another settlement and reconnection backs off before stopping the tunnel again. The reselection
+count remains an upper bound; the default cycle generally fits one reselection.
+It rejects the previous exit and retained rejected addresses for affected origins, independently verifies
+the exit, and recreates Chrome. Connection-only recovery may retain the same independently verified IP;
+an unchanged address alone does not justify another tunnel change. Lookup-only failures back off and
+recheck the same tunnel. Failed cycles resume after timed backoff; request cancellation does not cancel
+recovery shared by other jobs.
+Neither worker nor VPN container is restarted by the coordinator, and the HTTP VPN stays independent.
+
+`maxOriginRecoveryCycles` counts shared cycles across URLs, requests and restarts. Coalesced requests
+count once; reselections within a cycle do not add cycles. Successful main-document content resets
+the origin counter. After its limit, HTTP 503 `SITE_VPN_RECOVERY_EXHAUSTED` ends parked and new jobs
+for that origin, with a timed stop (`originFailureCooldownMs`, default 24 hours). Other origins can
+continue. Connection-only recovery and verification without tunnel changes do not consume origin budgets.
+An active stop survives changed limits or disabled rotation and expires without manual resume.
+
+Upstream `Retry-After` is never shortened. If it exceeds a request's total budget, that request ends
+with HTTP 504 `CRAWL_DEADLINE_EXCEEDED` while the cooldown stays persisted. Client disconnect closes
+its page; worker restart preserves policy but cannot preserve HTTP connections or the in-memory queue.
+
+All tunable durations are in the generated reference. The schema rejects incompatible navigation,
+listener, reconnect/cycle and maintenance budgets. The HTTP request timeout limits body reception;
+`crawlDeadlineMs` limits accepted crawls. `chromler.http.controlTimeoutMs` bounds operator execution and
+signals cancellation; browser rollback retains its reserved cleanup budget. Docker health/shutdown
+settings live in `.env` because Docker evaluates them before the application starts. Keep the probe
+request limit below Docker's health timeout and stop grace above the worker shutdown budget.
+
+## Browser maintenance
+
+Browser updates and their scheduler are enabled by default. Set `chromler.browserUpdates.automatic`
+to `false` for manual updates, or set `chromler.browserUpdates.enabled` to `false` to turn both off.
+The [operator commands](deployment.md#browser-updates-and-rollback) handle staging, activation
+and rollback.
+
+The default window starts Thursday at 07:00 Europe/Rome and lasts 15 minutes. The interruption
+budget is five minutes. A saved local date prevents duplicate scheduling across restart or timezone
+changes. The scheduler skips busy or missed windows and weekends. Manual activation and rollback
+outside the window require `--outside-window`.
+
+New installations show the update switches and schedule in `config.jsonc`. Merge this fragment into
+your existing config for a 15-minute window on Wednesdays at 02:00 UTC. `weekday` uses Monday = 1
+through Friday = 5, and `time` uses 24-hour `HH:mm`.
+
+```json
+{
+  "chromler": {
+    "browserUpdates": {
+      "weekday": 3,
+      "time": "02:00",
+      "timezone": "UTC",
+      "windowMs": 900000
+    }
+  }
+}
+```
+
+Chrome for Testing downloads use verified browser transport and persist download-service cooldowns.
+Unsupported architectures, archive failures and compatibility failures leave the current selection.
+Activation drains the active crawl within its budget and parks accepted jobs. Local fixtures compare
+native and configured Chrome for runtime version, headers, client hints, locale, timezone and rendering.
+Selection is persisted atomically, with the previous installation retained.
+
+Rollback has reserved cleanup time even when activation is cancelled. If relaunch fails, the prior
+executable remains selected and readiness can recreate it once the VPN/browser is available.
+Recovery interrupts maintenance and waits for cleanup before tunnel changes. Owner-only socket
+commands use this same coordinator; a second worker cannot take an active socket.
+
+## On-demand diagnostics
+
+Run `chromler dashboard` to see live worker and VPN status in the terminal.
+Enable `debug.enabled`, run `chromler apply debug`, then press **2** in the dashboard to observe crawls.
+Leaving the Diagnostics view stops demand. After `debug.demandRetentionMs`, expired leases remove listeners
+and discard observations. URLs are reduced to origins, and snapshots are capped at 64 KiB.
+The dashboard reads cached VPN status without external lookups.
+
+The `initial-content` and `final-content` phases measure HTML reads separately from navigation
+and page settlement. Each read is bounded by `chromler.browser.documentTimeoutMs` (10 seconds by
+default) and the remaining attempt deadline. A blocked renderer fails the attempt instead of waiting
+for the overall deadline; worker retries retain the original job deadline, attempt limits and cooldowns.
+Failed attempts remain in `latest` while the next attempt runs, so a successful retry does not hide
+the preceding stalled phase until it completes.
+
+[Sannysoft and CreepJS commands](cli.md#internal-operator-diagnostics) run through the worker for
+explicitly approved diagnostic origins. Missing pages, pending results, browser changes and unparsed
+results remain incomplete. See [behavior coverage](acceptance.md).
+
+## Persistent state and ownership
+
+One worker owns its policy and browser coordinator. Preserve `chromler.statePath`, its `.vpn-lookup`
+and `.vpn-metadata` and `.recovery` siblings, and the browser volume's `manifest.json` and `download-policy.json`.
+Writes use private temporary files, fsync and atomic rename. Unreadable state or failed policy writes
+fail closed. Moving `statePath` requires moving all persisted siblings while stopped.
+
+The `.sock` file is a private runtime socket, recreated only after ownership and stale-socket checks.
+The state directory and control credential mount belong to the runtime UID. Only offline setup
+receives filesystem capabilities for ownership assignment; worker capabilities remain dropped.
+
+For applying configuration, see the [operator guide](deployment.md#everyday-configuration-changes).
+See [persistent state](state.md) for restart requirements and [provider support](providers.md) for filters.
