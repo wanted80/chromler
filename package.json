@@ -24,16 +24,16 @@
         "node": ">=26.0.0",
         "pnpm": ">=12.0.0"
     },
-    "packageManager": "pnpm@12.26.0",
+    "packageManager": "pnpm@12.29.0",
     "dependencies": {
         "cheerio": "^1.2.0",
         "jsonc-parser": "^3.3.1",
-        "puppeteer": "^26.0.0"
+        "puppeteer": "^26.1.0"
     },
     "devDependencies": {
-        "@types/node": "^26.6.11",
-        "oxfmt": "^0.81.0",
-        "oxlint": "^1.96.0",
+        "@types/node": "^26.6.12",
+        "oxfmt": "^0.82.0",
+        "oxlint": "^1.97.0",
         "oxlint-tsgolint": "^7.0.2009",
         "typescript": "^7.0.2"
     },

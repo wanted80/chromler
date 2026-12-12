@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM rust:1.100.1-alpine3.24@sha256:18f976945a72e7862f00f6aa3b3c96e4abb0db4316dbb098498b0eb1b936c915 AS cli-dependencies
+FROM rust:1.100.1-alpine3.25@sha256:f587195ee282d37eb3c3e28484e447e299e2ff1d397b88c97aa9aa69b2f79910 AS cli-dependencies
 ENV RUSTUP_TOOLCHAIN=1.100.1
 WORKDIR /workspace/cli
 COPY cli/Cargo.toml cli/Cargo.lock cli/rust-toolchain.toml ./
@@ -17,7 +17,7 @@ RUN --network=none cargo build --locked --offline --release
 FROM scratch AS cli-artifact
 COPY --from=cli-build /workspace/cli/target/release/chromler /chromler
 
-FROM node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS dependencies
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS dependencies
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 WORKDIR /app
@@ -34,7 +34,7 @@ RUN pnpm build
 FROM build AS production-dependencies
 RUN pnpm prune --prod --ignore-scripts
 
-FROM node:26.14.0-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS browser
+FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS browser
 RUN apt-get update \
     && apt-get install -y --no-install-recommends chromium ca-certificates fonts-liberation tini unzip xvfb \
     && rm -rf /var/lib/apt/lists/*
