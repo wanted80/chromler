@@ -19,6 +19,11 @@ verifiers.
 The site, metadata-lookup and browser-download policy files each have a sibling `.mirror` copy.
 Preserve both copies. On startup, the coordinator restores a missing copy and keeps the later
 deadline for each origin if a write was interrupted. Expired entries are removed on the next save.
+The worker also records exhausted origin budgets' stop deadlines in both site policy copies.
+This keeps the timed stop in effect if a restore omits `sites.json.recovery`. A longer server
+delay extends the stop and preserves the immediate `SITE_VPN_RECOVERY_EXHAUSTED` response.
+Keep the recovery file
+to preserve rejected exits, cycle counts and tunnel state.
 The status endpoint lists up to 100 site entries and reports the total number of cooling sites.
 
 `sites.json.sock` is the private operator socket. Readers require the current format and expected

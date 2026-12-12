@@ -21,6 +21,15 @@ export class WorkerError extends Error {
 export class VpnVerificationPending extends WorkerError {}
 
 type SiteState = { retryAt: number; nextAt: number; reason: string }
+const EXHAUSTED = 'origin-recovery-exhausted'
+
+/** Preserve an active exhaustion signal through any longer delay, including a torn mirror write. */
+function extendCooldown(state: SiteState, retryAt: number, reason: string, now: number): void {
+  const stopped = (state.reason === EXHAUSTED && state.retryAt > now) || (reason === EXHAUSTED && retryAt > now)
+  if (stopped) state.reason = EXHAUSTED
+  else if (retryAt >= state.retryAt) state.reason = reason
+  state.retryAt = Math.max(state.retryAt, retryAt)
+}
 
 /** One serialized worker owns this state file; never share it between replicas. */
 export class SitePolicy {
@@ -39,13 +48,12 @@ export class SitePolicy {
     const mirror = await this.read(this.path + '.mirror')
     if (!primary && !mirror) return
     this.states = primary ?? new Map<string, SiteState>()
+    const now = Date.now()
     for (const [origin, other] of mirror ?? []) {
-      const current = this.states.get(origin)
-      this.states.set(origin, {
-        nextAt: Math.max(current?.nextAt ?? 0, other.nextAt),
-        retryAt: Math.max(current?.retryAt ?? 0, other.retryAt),
-        reason: !current || other.retryAt > current.retryAt ? other.reason : current.reason,
-      })
+      const state = this.states.get(origin) ?? { retryAt: 0, nextAt: 0, reason: '' }
+      state.nextAt = Math.max(state.nextAt, other.nextAt)
+      extendCooldown(state, other.retryAt, other.reason, now)
+      this.states.set(origin, state)
     }
     // Repair a missing copy or an interrupted two-file commit before accepting work.
     await this.save()
@@ -116,8 +124,8 @@ export class SitePolicy {
         ? Math.max(this.rateLimitCooldownMs, error.retryAfterMs ?? 0)
         : error.retryAfterMs
       if (retryAfterMs) {
-        state.retryAt = Math.max(state.retryAt, Math.min(now + retryAfterMs, Number.MAX_SAFE_INTEGER))
-        state.reason = rateLimited ? 'rate-limited' : 'server-cooldown'
+        const retryAt = Math.min(now + retryAfterMs, Number.MAX_SAFE_INTEGER)
+        extendCooldown(state, retryAt, rateLimited ? 'rate-limited' : 'server-cooldown', now)
       }
     }
     this.states.set(origin, state)
@@ -129,14 +137,31 @@ export class SitePolicy {
     return Math.max(0, (state?.retryAt ?? 0) - now, (state?.nextAt ?? 0) - now)
   }
 
+  recoveryDeadline(origin: string): number {
+    const state = this.states.get(origin)
+    return state?.reason === EXHAUSTED ? state.retryAt : 0
+  }
+
+  /** Retain absolute stops in both site files, even if a restore omits the recovery file. */
+  async mirrorOriginStops(budgets: Record<string, { retryAt: number }>): Promise<void> {
+    const now = Date.now()
+    let changed = false
+    for (const [origin, budget] of Object.entries(budgets)) {
+      if (budget.retryAt <= now || this.recoveryDeadline(origin) >= budget.retryAt) continue
+      const state = this.states.get(origin) ?? { retryAt: 0, nextAt: 0, reason: '' }
+      extendCooldown(state, budget.retryAt, EXHAUSTED, now)
+      this.states.set(origin, state)
+      changed = true
+    }
+    if (changed) await this.save(now)
+  }
+
   async cooldown(origins: ReadonlySet<string>, durationMs: number, reason: string): Promise<void> {
-    const retryAt = Math.min(Date.now() + durationMs, Number.MAX_SAFE_INTEGER)
+    const now = Date.now()
+    const retryAt = Math.min(now + durationMs, Number.MAX_SAFE_INTEGER)
     for (const origin of origins) {
       const state = this.states.get(origin) ?? { retryAt: 0, nextAt: 0, reason: '' }
-      if (retryAt >= state.retryAt) {
-        state.retryAt = retryAt
-        state.reason = reason
-      }
+      extendCooldown(state, retryAt, reason, now)
       this.states.set(origin, state)
     }
     await this.save()

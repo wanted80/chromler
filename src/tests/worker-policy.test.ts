@@ -107,6 +107,30 @@ await test('invalid policy files fail without rewriting or discarding saved stat
   }
 })
 
+await test('either policy copy can retain an active stop through a longer server cooldown', async (t) => {
+  const folder = await mkdtemp(join(tmpdir(), 'policy-stop-'))
+  t.after(() => rm(folder, { recursive: true, force: true }))
+  const path = join(folder, 'sites.json')
+  const now = Date.now()
+  const origin = 'https://example.test'
+  const stopped = { retryAt: now + 60000, nextAt: 0, reason: 'origin-recovery-exhausted' }
+  const later = { retryAt: now + 120000, nextAt: 0, reason: 'server-cooldown' }
+  for (const [first, second] of [
+    [stopped, later],
+    [later, stopped],
+  ]) {
+    await writeFile(path, JSON.stringify({ version: 2, sites: { [origin]: first } }))
+    await writeFile(path + '.mirror', JSON.stringify({ version: 2, sites: { [origin]: second } }))
+    const policy = new SitePolicy(path, 0)
+    await policy.load()
+    assert.equal(policy.recoveryDeadline(origin), later.retryAt)
+    await policy.record(origin, httpError(429, '180'), { now })
+    assert.equal(policy.recoveryDeadline(origin), now + 180000)
+    await policy.record(origin, httpError(429, '60'), { now: now + 180001 })
+    assert.equal(policy.recoveryDeadline(origin), 0)
+  }
+})
+
 await test('a torn policy write keeps the longest deadlines and removes expired origins', async (t) => {
   const folder = await mkdtemp(join(tmpdir(), 'chromler-policy-torn-'))
   t.after(() => rm(folder, { recursive: true, force: true }))
