@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/wanted80/chromler/compare/v1.0.0...v1.1.0) (2026-12-12)
+
+
+### Features
+
+* run browser and HTTP VPNs independently and harden crawl recovery ([#2](https://github.com/wanted80/chromler/issues/2)) ([280fb12](https://github.com/wanted80/chromler/commit/280fb1266dd89433636c788dd134cc5b8282714e))
+
 ## 1.0.0
 
 Initial Chromler release.

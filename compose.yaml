@@ -1,7 +1,7 @@
 name: chromler
 
 x-runtime: &runtime
-  image: ${CHROMLER_IMAGE:-ghcr.io/wanted80/chromler:1.0.0} # x-release-please-version
+  image: ${CHROMLER_IMAGE:-ghcr.io/wanted80/chromler:1.1.0} # x-release-please-version
 
 x-config: &config
   type: bind

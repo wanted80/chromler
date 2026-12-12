@@ -1,6 +1,6 @@
 {
     "name": "chromler",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Chromler automates Chromium in Docker with isolated WireGuard transport",
     "type": "module",
     "repository": {

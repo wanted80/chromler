@@ -68,7 +68,7 @@ FROM browser AS runtime
 # x-release-please-start-version
 LABEL org.opencontainers.image.source="https://github.com/wanted80/chromler" \
       org.opencontainers.image.title="Chromler" \
-      org.opencontainers.image.version="1.0.0" \
+      org.opencontainers.image.version="1.1.0" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.authors="Carlo Gadducci"
 # x-release-please-end
