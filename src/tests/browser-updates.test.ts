@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { access, chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { crc32 } from 'node:zlib'
@@ -15,7 +15,7 @@ const platform = process.arch === 'arm64' ? 'linux-arm64' : 'linux64'
 const archiveUrl = `https://storage.googleapis.com/chrome-for-testing-public/${version}/${platform}/chrome.zip`
 
 // A valid stored ZIP with one harmless executable; no package downloads or fixture browser launches.
-function archive(name = `chrome-${platform}/chrome`): Buffer {
+function archive(name = `chrome-${platform}/chrome`, mode = 0o100755): Buffer {
   const filename = Buffer.from(name)
   const data = Buffer.from('#!/bin/sh\nexit 0\n')
   const local = Buffer.alloc(30)
@@ -33,7 +33,7 @@ function archive(name = `chrome-${platform}/chrome`): Buffer {
   central.writeUInt32LE(data.length, 20)
   central.writeUInt32LE(data.length, 24)
   central.writeUInt16LE(filename.length, 28)
-  central.writeUInt32LE((0o100755 << 16) >>> 0, 38)
+  central.writeUInt32LE((mode << 16) >>> 0, 38)
   const end = Buffer.alloc(22)
   end.writeUInt32LE(0x06054b50)
   end.writeUInt16LE(1, 8)
@@ -136,6 +136,66 @@ await test('archive traversal and unavailable downloads cannot replace the worki
   await assert.rejects(f.updates.update(true), /working installation is retained/)
   assert.equal(f.updates.snapshot().staged, null)
   assert.equal(f.selected(), f.image)
+})
+
+await test('download-only cannot replace an image executable or its rollback alias', async (t) => {
+  const f = await fixture(t)
+  const requests = downloads(t)
+  const folder = join(f.root, 'installations', version, `chrome-${platform}`)
+  const binary = join(folder, 'chrome')
+  await mkdir(folder, { recursive: true })
+  await writeFile(binary, 'original')
+  const link = join(f.root, 'custom-chrome')
+  await symlink(binary, link)
+  for (const path of [binary, link]) {
+    const updates = new BrowserUpdates(updateDefaults, path, f.hooks, f.root)
+    await assert.rejects(updates.load(), /managed browser directory/)
+  }
+  assert.equal(requests.length, 0)
+  await rm(f.image)
+  await symlink(binary, f.image)
+  await assert.rejects(f.updates.update(true), { code: 'BROWSER_UPDATE_FAILED' })
+  assert.equal(await readFile(binary, 'utf8'), 'original')
+  assert.equal(f.updates.snapshot().staged, null)
+  assert.deepEqual(f.calls, ['verify'])
+})
+
+await test('invalid archives never publish and a corrected download repairs a stale version directory', async (t) => {
+  const f = await fixture(t)
+  const directory = join(f.root, 'installations', version)
+  for (const invalid of [archive('wrong-path'), archive(undefined, 0o100644)]) {
+    downloads(t, invalid)
+    await assert.rejects(f.updates.update(true), { code: 'BROWSER_UPDATE_FAILED' })
+    assert.equal(f.updates.snapshot().staged, null)
+    await assert.rejects(access(directory), { code: 'ENOENT' })
+  }
+  await mkdir(directory, { recursive: true })
+  await writeFile(join(directory, 'orphan'), 'incomplete')
+  const restarted = new BrowserUpdates(updateDefaults, f.image, f.hooks, f.root)
+  await restarted.load()
+  const requests = downloads(t)
+  await restarted.update(true)
+  const binary = join(directory, `chrome-${platform}`, 'chrome')
+  assert.equal(restarted.snapshot().staged?.executablePath, binary)
+  await chmod(binary, 0o600)
+  await restarted.update(true)
+  assert.equal(requests.filter((url) => url === archiveUrl).length, 2)
+  assert.equal(restarted.executablePath, f.image)
+})
+
+await test('successful download responses can set a cooldown without losing the staged browser', async (t) => {
+  const requests = downloads(t)
+  const get = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    const response = await get(url)
+    response.headers.set('Retry-After', '60')
+    return response
+  })
+  const f = await fixture(t)
+  await f.updates.update(true)
+  assert.equal(f.updates.snapshot().staged?.version, version)
+  await assert.rejects(f.updates.update(true), { code: 'SITE_COOLDOWN' })
+  assert.equal(requests.length, 2)
 })
 
 await test('download Retry-After persists across restart and does not allow a second request', async (t) => {

@@ -38,6 +38,9 @@ Run `chromler validate` before applying changes. For changes across several grou
 
 ## VPN pools and isolation
 
+`vpns.browser.enabled` defaults to true and `vpns.http.enabled` defaults to false. Enable either
+or both in the same file. See [deployment modes and shared credentials](deployment.md#choose-which-vpns-run).
+
 Provider WireGuard files are runtime mounts. Setup derives identity from the actual WireGuard key; renaming a
 file does not create another identity. Shared identities within the same provider require disjoint explicit country pools,
 including staged and currently applied pools. Distinct device identities can overlap within the
@@ -143,7 +146,12 @@ our ifconfig requests are limited to one per minute across both VPNs. Waiting fo
 not consume an additional failure attempt. Successful cached metadata is reverified after a worker
 restart. HTTP follows the applied HTTP pool without restarting the browser worker.
 
-Status/dashboard reads use cached evidence and never initiate external lookups. The HTTP success
+An explicit exit check requires a successful independent verification, including when the cache
+is disabled. If verification fails or the provider is cooling down, the command waits within its
+budget or returns an error with the available retry delay. If the check expires during local health
+sampling, it starts no provider lookup. Other callers can finish a shared check. Ordinary work may
+still use valid cached evidence. Status/dashboard reads use cached evidence and never initiate
+external lookups. The HTTP success
 contract remains `healthy`, `exitIp`, `country`, `countryCode`; errors retain the existing envelope and
 distinguish tunnel failure, pending metadata and failed verification. Browser `/status`, debug snapshots
 and internal operator status include `vpnMetadata` diagnostics with source, verification time, failure

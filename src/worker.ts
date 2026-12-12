@@ -25,7 +25,7 @@ import {
 import { VpnRecovery, createTunnelControl, createTunnelStatus } from './vpn-recovery.ts'
 import { canRetry } from './navigation.ts'
 import { abortable, deadlineError } from './deadline.ts'
-import { SitePolicy, WorkerError } from './worker-policy.ts'
+import { responseDelay, SitePolicy, WorkerError } from './worker-policy.ts'
 
 import { BrowserUpdates } from './browser-updates.ts'
 import { checkBrowserCompatibility } from './browser-compatibility.ts'
@@ -126,7 +126,12 @@ function serializeError(
   if (error instanceof CrawlContentError)
     return {
       status: 422,
-      error: { ...details, code: error.code, message: error.message, retryAfterMs: error.retryAfterMs },
+      error: {
+        ...details,
+        code: error.code,
+        message: error.message,
+        retryAfterMs: responseDelay(error, rateLimitCooldownMs),
+      },
     }
   if (error instanceof CrawlHttpError)
     return {
@@ -142,8 +147,7 @@ function serializeError(
         message: publicErrorMessage(error.message),
         upstreamStatus: error.status,
         upstreamStatusText: publicErrorMessage(error.statusText),
-        retryAfterMs:
-          error.status === 429 ? Math.max(rateLimitCooldownMs, error.retryAfterMs ?? 0) : error.retryAfterMs,
+        retryAfterMs: responseDelay(error, rateLimitCooldownMs),
       },
     }
   const originalError = originalErrorDetails(error)
@@ -357,6 +361,7 @@ export async function createWorker(options: WorkerOptions) {
       }
     })
   const recovery = new VpnRecovery(rotation, options.statePath ? options.statePath + '.recovery' : undefined, {
+    policy,
     healthy: tunnelHealthy,
     reconnect: options.reconnect ?? createTunnelControl(rotation.controlTimeoutMs),
     stop: options.stopTunnel ?? createTunnelControl(rotation.controlTimeoutMs, undefined, undefined, 'stopped'),
@@ -471,6 +476,7 @@ export async function createWorker(options: WorkerOptions) {
     const attemptEnd = new AbortController()
     const signal = AbortSignal.any([entry.signal, shutdown.signal, attemptEnd.signal])
     const resourcePolicies = new Set<Promise<void>>()
+    let attemptIp: string | undefined
     try {
       signal.throwIfAborted()
       assertOriginAvailable(origin)
@@ -499,7 +505,7 @@ export async function createWorker(options: WorkerOptions) {
           entry.waitingOrigins.add(reached)
           throw new WorkerError('SITE_COOLDOWN', 'A permitted redirect origin is cooling down', 429, waitMs)
         }
-        if (verifiedExit && recovery.rejected(reached, verifiedExit.ip)) {
+        if (recovery.rejected(reached, exit.ip)) {
           throw new WorkerError('VPN_EXIT_REJECTED', 'This origin has rejected the current browser exit')
         }
         visited.add(reached)
@@ -508,14 +514,18 @@ export async function createWorker(options: WorkerOptions) {
       const attemptDeadline = Math.min(entry.deadline, Date.now() + entry.job.timeoutMs + timing.processingAllowanceMs)
       const attemptSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, attemptDeadline - Date.now()))])
       progress.phase = 'browser-crawl'
+      // Operator verification can change the worker-wide exit while this page is closing.
+      attemptIp = exit.ip
       const result = await browser.crawl(entry.job.url, {
         progress,
         navigationGuard,
         onPageReady: entry.job.onPageReady,
         requestGuard: (url) => {
           try {
-            assertOriginAvailable(new URL(url).origin)
-            policy.assertAvailable(new URL(url).origin)
+            const resource = new URL(url).origin
+            assertOriginAvailable(resource)
+            if (recovery.rejected(resource, exit.ip)) return false
+            policy.assertAvailable(resource)
           } catch (error) {
             if (error instanceof WorkerError && ['SITE_COOLDOWN', 'SITE_VPN_RECOVERY_EXHAUSTED'].includes(error.code))
               return false
@@ -604,10 +614,11 @@ export async function createWorker(options: WorkerOptions) {
       } else diagnostics?.finishIdle()
       const rotate =
         caught instanceof CrawlHttpError &&
+        !caught.incomplete &&
         rotation.enabled &&
         entry.job.allowedOrigins.has(new URL(caught.url).origin) &&
         entry.job.extraBlockStatuses.has(caught.status)
-      if (rotate && caught instanceof CrawlHttpError && !stateFailed && !stopping) {
+      if (rotate && caught instanceof CrawlHttpError && attemptIp && !stateFailed && !stopping) {
         const cooldown = Math.max(rotation.cooldownMs, caught.retryAfterMs ?? 0)
         try {
           await policy.cooldown(visited, cooldown, 'configured-recovery')
@@ -626,7 +637,7 @@ export async function createWorker(options: WorkerOptions) {
         if (!entry.signal.aborted && entry.attempts < timing.maxNavigationAttempts) queueAgain(entry)
         else entry.reject(error)
         try {
-          await beginRecovery(new URL(caught.url).origin, verifiedExit?.ip)
+          await beginRecovery(new URL(caught.url).origin, attemptIp)
         } catch (failure) {
           if (failure instanceof WorkerError && failure.code === 'STATE_UNAVAILABLE') stateFailed = true
           entry.reject(originFailure(new URL(caught.url).origin) ?? failure)

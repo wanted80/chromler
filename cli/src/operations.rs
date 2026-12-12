@@ -7,8 +7,11 @@ use crate::error::{Error, Result};
 const FLAGS: &str = r#"
 import { readFileSync } from "node:fs";
 import { parseRuntimeConfig } from "/app/build/runtime-config.js";
-const config = parseRuntimeConfig(readFileSync(0, "utf8"));
+let config;
+try { config = parseRuntimeConfig(readFileSync(0, "utf8")); }
+catch (error) { console.error(error.message); process.exit(1); }
 console.log([
+  config.vpns.browser.enabled === undefined ? "legacy" : Number(config.vpns.browser.enabled),
   Number(config.vpns.http.enabled),
   Math.ceil(config.setup.serviceWaitTimeoutMs / 1000)
 ].join(":"));
@@ -48,8 +51,10 @@ impl Role {
     }
 }
 
-struct Operations<'a> {
+pub(crate) struct Operations<'a> {
     deployment: &'a Deployment,
+    legacy: bool,
+    browser: bool,
     http: bool,
     wait: u32,
 }
@@ -61,11 +66,19 @@ impl<'a> Operations<'a> {
             .canonicalize()
             .map_err(|error| Error::io("Locate configuration", error))?;
         let (_, source) = read_for_validation(&path)?;
-        let mut command = docker::offline_node(&image, true);
+        Self::from_config(deployment, &image, source.as_bytes())
+    }
+
+    pub(crate) fn from_config(
+        deployment: &'a Deployment,
+        image: &str,
+        source: &[u8],
+    ) -> Result<Self> {
+        let mut command = docker::offline_node(image, true);
         command.args(["--input-type=module", "-e", FLAGS]);
-        let flags = docker::exchange(command, "Read service settings", source.as_bytes())?;
+        let flags = docker::exchange(command, "Read service settings", source)?;
         let parts: Vec<_> = flags.trim().split(':').collect();
-        let [http @ ("0" | "1"), wait] = parts.as_slice() else {
+        let [browser @ ("0" | "1" | "legacy"), http @ ("0" | "1"), wait] = parts.as_slice() else {
             return Err(Error::config(
                 "Invalid service flags from the configured image.",
             ));
@@ -77,9 +90,44 @@ impl<'a> Operations<'a> {
             .ok_or_else(|| Error::config("Invalid service wait timeout."))?;
         Ok(Self {
             deployment,
+            legacy: *browser == "legacy",
+            browser: *browser != "0",
             http: *http == "1",
             wait,
         })
+    }
+
+    // The launcher that began an update owns the deployment lock through application.
+    // Select the target image's setup protocol before publishing any replacement files.
+    pub(crate) fn check_bundle(&self, staged: &Deployment) -> Result<()> {
+        let services = staged.capture(&["--profile", "*", "config", "--services"])?;
+        let has = |name| services.lines().any(|line| line == name);
+        if ![
+            "vpn-config",
+            "vpn",
+            "worker",
+            "http-vpn-config",
+            "http-vpn",
+            "http-vpn-check",
+        ]
+        .into_iter()
+        .all(has)
+            || has("browser-vpn-config") == self.legacy
+            || has("vpn-release") == self.legacy
+        {
+            return Err(Error::config(
+                "The target image and Compose setup services are incompatible.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn browser_setup(&self) -> &'static str {
+        if self.legacy {
+            "vpn-config"
+        } else {
+            "browser-vpn-config"
+        }
     }
 
     fn wait_up(&self, replace: bool, services: &[&str]) -> Result<()> {
@@ -163,27 +211,64 @@ impl<'a> Operations<'a> {
         )
     }
 
+    fn validate(&self) -> Result<()> {
+        let service = match (self.browser, self.http) {
+            (true, true) => "vpn-config",
+            (true, false) => self.browser_setup(),
+            (false, true) => "http-vpn-config",
+            (false, false) => "vpn-release",
+        };
+        setup(self.deployment, service, "validate")
+    }
+
     fn browser(&self) -> Result<()> {
+        if !self.browser {
+            setup(self.deployment, "vpn-release", "validate-disable-browser")?;
+        }
         self.deployment.compose(&["stop", "worker", "vpn"])?;
-        setup(self.deployment, "vpn-config", "browser")?;
+        if !self.browser {
+            return setup(self.deployment, "vpn-release", "disable-browser");
+        }
+        setup(self.deployment, self.browser_setup(), "browser")?;
         self.wait_up(true, &["vpn"])?;
         self.wait_up(true, &["worker"])?;
         self.check(Role::Browser)
     }
 
     fn http(&self) -> Result<()> {
+        let release = if self.legacy {
+            "http-vpn-config"
+        } else {
+            "vpn-release"
+        };
         if !self.http {
-            setup(self.deployment, "http-vpn-config", "validate-disable-http")?;
+            setup(self.deployment, release, "validate-disable-http")?;
         }
         self.deployment.compose(&["stop", "http-vpn"])?;
-        if self.http {
-            setup(self.deployment, "http-vpn-config", "http")?;
-            self.wait_up(true, &["http-vpn"])?;
-            self.check(Role::Http)?;
-        } else {
-            setup(self.deployment, "http-vpn-config", "disable-http")?;
+        if !self.http {
+            return setup(self.deployment, release, "disable-http");
         }
-        Ok(())
+        setup(self.deployment, "http-vpn-config", "http")?;
+        self.wait_up(true, &["http-vpn"])?;
+        self.check(Role::Http)
+    }
+
+    pub(crate) fn apply_all(&self) -> Result<()> {
+        // The old validator checks the retained HTTP reservation even when HTTP is disabled.
+        if self.legacy && !self.http {
+            self.http()?;
+            self.validate()?;
+            return self.browser();
+        }
+        self.validate()?;
+        // Release the disabled pool before reusing its countries on the other VPN.
+        if self.http {
+            self.browser()?;
+            self.http()
+        } else {
+            self.http()?;
+            self.browser()
+        }
     }
 }
 
@@ -211,27 +296,23 @@ fn operator(deployment: &Deployment, args: &[&str]) -> Result<()> {
 pub(crate) fn apply(deployment: &Deployment, group: Group) -> Result<()> {
     let ops = Operations::load(deployment)?;
     match group {
-        Group::All if !ops.http => {
-            ops.http()?;
-            setup(deployment, "vpn-config", "validate")?;
-            ops.browser()
-        }
-        Group::All => {
-            setup(deployment, "vpn-config", "validate")?;
-            ops.browser()?;
-            ops.http()
-        }
+        Group::All => ops.apply_all(),
         Group::Browser => {
-            setup(deployment, "vpn-config", "validate")?;
+            if ops.browser {
+                setup(deployment, "browser-vpn-config", "validate-browser")?;
+            }
             ops.browser()
         }
         Group::Http => {
             if ops.http {
-                setup(deployment, "vpn-config", "validate")?;
+                setup(deployment, "http-vpn-config", "validate-http")?;
             }
             ops.http()
         }
         Group::Chromler | Group::Debug => {
+            if !ops.browser {
+                return Err(Error::config("The browser VPN is disabled."));
+            }
             ops.health(Role::Browser)?;
             ops.wait_up(true, &["worker"])?;
             ops.check(Role::Browser)
@@ -240,8 +321,7 @@ pub(crate) fn apply(deployment: &Deployment, group: Group) -> Result<()> {
 }
 
 pub(crate) fn validate(deployment: &Deployment) -> Result<()> {
-    Operations::load(deployment)?;
-    setup(deployment, "vpn-config", "validate")
+    Operations::load(deployment)?.validate()
 }
 
 pub(crate) fn check(deployment: &Deployment, role: Role) -> Result<()> {
@@ -274,9 +354,12 @@ pub(crate) fn restart(deployment: &Deployment, role: Role) -> Result<()> {
 
 pub(crate) fn swap(deployment: &Deployment) -> Result<()> {
     let ops = Operations::load(deployment)?;
-    if !ops.http {
-        return Err(Error::config("swap-pools requires vpns.http.enabled=true."));
+    if !ops.browser || !ops.http {
+        return Err(Error::config(
+            "swap-pools requires both VPNs to be enabled.",
+        ));
     }
+    setup(deployment, "vpn-config", "validate-both")?;
     deployment.compose(&["stop", "worker", "vpn", "http-vpn"])?;
     setup(deployment, "vpn-config", "offline-both")?;
     ops.wait_up(true, &["vpn", "http-vpn"])?;

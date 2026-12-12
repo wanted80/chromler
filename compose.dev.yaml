@@ -12,6 +12,12 @@ services:
   http-vpn-config:
     build: *runtime-build
 
+  browser-vpn-config:
+    build: *runtime-build
+
+  vpn-release:
+    build: *runtime-build
+
   http-vpn-check:
     build: *runtime-build
 

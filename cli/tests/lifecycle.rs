@@ -65,7 +65,10 @@ case "$1" in
           *'--pull never --network none --read-only'*) cat >"$FIXTURE/service-config" ;;
           *) exit 6 ;;
         esac
-        if test -f "$FIXTURE/http-enabled"; then echo 1:120; else echo 0:120; fi
+        if test -f "$FIXTURE/browser-disabled"; then browser=0; else browser=1; fi
+        if test -f "$FIXTURE/http-enabled"; then http=1; else http=0; fi
+        if test -f "$FIXTURE/legacy"; then browser=legacy; fi
+        echo "$browser:$http:120"
         exit 0 ;;
     esac
     if test -f "$FIXTURE/capture-config"; then
@@ -83,9 +86,18 @@ case "$1" in
     test -z "${COMPOSE_PROJECT_NAME:-}" || exit 7
     echo "$*" >>"$FIXTURE/compose-log"
     case "$*" in
+      *'config --services')
+        echo 'vpn-config vpn worker http-vpn-config http-vpn http-vpn-check' | tr ' ' '\n'
+        if test ! -f "$FIXTURE/legacy"; then
+          echo browser-vpn-config
+          if test ! -f "$FIXTURE/broken"; then echo vpn-release; fi
+        fi ;;
       *'config --images vpn') echo fixture-vpn ;;
       *'config --format json') printf '{"name":"fixture","services":{"vpn-config":{"image":"fixture"},"worker":{"volumes":[{"type":"bind","target":"/app/config.jsonc","source":"config.jsonc"}]}}}\n' ;;
       *'Math.ceil('*) exit 7 ;;
+      *'vpn-config validate-both') test ! -f "$FIXTURE/invalid-pair" ;;
+      *'vpn-config validate-http'|*'vpn-config validate-browser'|*'vpn-config validate')
+        test ! -f "$FIXTURE/invalid-input" ;;
       *'ps --status running --quiet worker')
         if test -f "$FIXTURE/worker-running"; then echo worker-container; fi ;;
       *'down --remove-orphans') test ! -f "$FIXTURE/down-fails" ;;
@@ -174,17 +186,68 @@ fn install_start_update_and_uninstall_preserve_the_managed_identity_and_data() -
     assert_eq!(fs::read_to_string(&config)?, "preserved operator settings");
     success(&fixture.command().arg("uninstall").output()?);
     let log = fs::read_to_string(fixture.root.path().join("compose-log"))?;
-    let validate = log.find("http-vpn-config validate-disable-http");
+    let validate = log.find("vpn-release validate-disable-http");
     let stop = log.find("stop http-vpn");
-    let release = log.find("http-vpn-config disable-http");
+    let release = log.find("vpn-release disable-http");
     assert!(matches!((validate, stop, release), (Some(v), Some(s), Some(r)) if v < s && s < r));
-    assert!(log.contains("vpn-config validate"));
+    assert!(log.contains("browser-vpn-config validate"));
     assert!(log.contains("check-vpn --role=browser"));
     assert!(log.contains("down --remove-orphans"));
     assert!(!log.contains("--volumes"));
     assert!(!fixture.bin.join("chromler").exists());
     assert_eq!(fs::read_to_string(credential)?, "fixture credential");
     assert!(config.is_file());
+    Ok(())
+}
+
+#[test]
+fn rollback_uses_the_previous_bundle_protocol_for_both_supported_modes() -> io::Result<()> {
+    for http in [false, true] {
+        let fixture = Fixture::new()?;
+        success(&fixture.install()?);
+        let root = fixture.root.path();
+        fs::write(root.join("legacy"), "")?;
+        if http {
+            fs::write(root.join("http-enabled"), "")?;
+            fs::write(root.join("worker-running"), "")?;
+        }
+        success(&fixture.command().args(["update", "legacy"]).output()?);
+        let log = fs::read_to_string(root.join("compose-log"))?;
+        assert!(log.contains(" vpn-config validate"));
+        assert!(log.contains(" vpn-config browser"));
+        assert!(!log.contains("browser-vpn-config"));
+        assert!(!log.contains("vpn-release"));
+        if http {
+            assert!(log.contains("http-vpn-config http"));
+            assert!(log.contains("check-vpn --role=http"));
+        } else {
+            assert!(log.contains("http-vpn-config validate-disable-http"));
+            assert!(log.contains("http-vpn-config disable-http"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn incompatible_setup_services_do_not_replace_the_installed_bundle() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    success(&fixture.install()?);
+    let root = fixture.root.path();
+    fs::write(root.join("broken"), "")?;
+    fs::write(root.join("bundle/chromler"), "replacement")?;
+    fs::write(root.join("bundle/compose.yaml"), "replacement")?;
+    let result = fixture.command().args(["update", "broken"]).output()?;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("incompatible"));
+    assert_eq!(
+        fs::read_to_string(fixture.bin.join("chromler"))?,
+        "chromler"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.deployment.join("compose.yaml"))?,
+        "compose.yaml"
+    );
+    assert!(!fs::read_to_string(root.join("compose-log"))?.contains(" stop "));
     Ok(())
 }
 
@@ -387,6 +450,171 @@ fn legacy_volumes_are_reserved_only_if_containers_prove_ownership() -> io::Resul
     )?;
     success(&fixture.command().arg("down").output()?);
     assert!(fixture.root.path().join("volume-owner").exists());
+    Ok(())
+}
+
+#[test]
+fn swap_validates_the_new_pair_before_stopping_any_service() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    success(&fixture.install()?);
+    let root = fixture.root.path();
+    fs::write(root.join("http-enabled"), "")?;
+    fs::write(root.join("invalid-pair"), "")?;
+    let log_file = root.join("compose-log");
+    fs::write(&log_file, "")?;
+    let invalid = fixture.command().arg("swap-pools").output()?;
+    assert!(!invalid.status.success());
+    let log = fs::read_to_string(&log_file)?;
+    assert!(log.contains("vpn-config validate-both"));
+    assert!(!log.contains(" stop "));
+    assert!(!log.contains("offline-both"));
+
+    fs::remove_file(root.join("invalid-pair"))?;
+    fs::write(&log_file, "")?;
+    success(&fixture.command().arg("swap-pools").output()?);
+    let log = fs::read_to_string(&log_file)?;
+    let validation = log.find("vpn-config validate-both");
+    let stop = log.find("stop worker vpn http-vpn");
+    let stage = log.find("vpn-config offline-both");
+    assert!(matches!((validation, stop, stage), (Some(v), Some(s), Some(r)) if v < s && s < r));
+    Ok(())
+}
+
+#[test]
+fn shared_wireguard_install_keeps_one_credential_path() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    success(
+        &fixture
+            .command()
+            .args([
+                "install",
+                "--non-interactive",
+                "--image",
+                "fixture",
+                "--bin-dir",
+            ])
+            .arg(&fixture.bin)
+            .arg("--wireguard")
+            .arg(fixture.root.path().join("provider.conf"))
+            .args(["--http-provider", "airvpn"])
+            .output()?,
+    );
+    assert!(fixture.deployment.join("secrets/wireguard.conf").is_file());
+    assert!(
+        !fixture
+            .deployment
+            .join("secrets/http-wireguard.conf")
+            .exists()
+    );
+    assert!(
+        fs::read_to_string(fixture.deployment.join(".env"))?.contains("HTTP_WIREGUARD_CONFIG=\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn http_only_install_start_and_update_never_start_the_browser() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let root = fixture.root.path();
+    success(
+        &fixture
+            .command()
+            .args([
+                "install",
+                "--non-interactive",
+                "--image",
+                "fixture",
+                "--bin-dir",
+            ])
+            .arg(&fixture.bin)
+            .args(["--http-only", "--http-wireguard"])
+            .arg(root.join("provider.conf"))
+            .output()?,
+    );
+    assert!(
+        fixture
+            .deployment
+            .join("secrets/http-wireguard.conf")
+            .is_file()
+    );
+    assert!(!fixture.deployment.join("secrets/wireguard.conf").exists());
+    assert!(
+        fs::read_to_string(fixture.deployment.join(".env"))?
+            .contains("HTTP_WIREGUARD_CONFIG=./secrets/http-wireguard.conf")
+    );
+    fs::write(root.join("http-enabled"), "")?;
+    fs::write(root.join("browser-disabled"), "")?;
+    success(&fixture.command().arg("validate").output()?);
+    success(&fixture.command().arg("start").output()?);
+    success(&fixture.command().args(["update", "fixture"]).output()?);
+    let log = fs::read_to_string(root.join("compose-log"))?;
+    assert!(log.contains("http-vpn-config validate"));
+    assert!(log.contains("vpn-release disable-browser"));
+    assert_eq!(log.matches("http-vpn-check --wait-ms=120000").count(), 2);
+    assert!(!log.contains(" browser-vpn-config "));
+    assert!(!log.contains(" vpn-config "));
+    assert!(!log.contains("exec -T worker"));
+    assert!(
+        log.lines()
+            .filter(|line| line.contains(" up "))
+            .all(|line| line.ends_with(" http-vpn"))
+    );
+    assert!(
+        !fixture
+            .command()
+            .arg("swap-pools")
+            .output()?
+            .status
+            .success()
+    );
+    Ok(())
+}
+
+#[test]
+fn targeted_commands_leave_the_other_vpn_running_and_full_start_uses_both() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    success(&fixture.install()?);
+    let root = fixture.root.path();
+    fs::write(root.join("http-enabled"), "")?;
+    let log_file = root.join("compose-log");
+    for role in ["browser", "http"] {
+        fs::write(&log_file, "")?;
+        fs::write(root.join("invalid-input"), "")?;
+        assert!(
+            !fixture
+                .command()
+                .args(["apply", role])
+                .output()?
+                .status
+                .success()
+        );
+        assert!(!fs::read_to_string(&log_file)?.contains(" stop "));
+        fs::remove_file(root.join("invalid-input"))?;
+        for action in ["apply", "stop"] {
+            success(&fixture.command().args([action, role]).output()?);
+        }
+        let log = fs::read_to_string(&log_file)?;
+        assert!(!log.contains(" vpn-config "));
+        if role == "browser" {
+            assert!(log.contains("browser-vpn-config validate-browser"));
+            assert!(log.contains("stop worker vpn"));
+            assert!(!log.contains("http-vpn"));
+        } else {
+            assert!(log.contains("http-vpn-config validate-http"));
+            assert!(log.contains("stop http-vpn"));
+            assert!(!log.contains("stop worker"));
+            assert!(!log.contains(" browser-vpn-config "));
+            assert!(!log.contains("exec -T worker"));
+        }
+    }
+    fs::write(&log_file, "")?;
+    fs::write(root.join("worker-running"), "")?;
+    success(&fixture.command().arg("start").output()?);
+    let log = fs::read_to_string(log_file)?;
+    assert!(log.contains(" vpn-config validate"));
+    assert!(log.contains("check-vpn --role=browser"));
+    assert!(log.contains("check-vpn --role=http"));
+    assert!(!log.contains("http-vpn-check"));
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 mod setup;
 mod transaction;
 
-use crate::cli::{Group, InstallOptions};
+use crate::cli::InstallOptions;
 use crate::deployment::{self, Deployment, launcher_name, receipt_path};
 use crate::docker;
 use crate::error::{Error, Result};
@@ -29,12 +29,6 @@ const RECORDS: &[&str] = &[
     ".chromler-install",
     ".chromler-executable",
 ];
-const VERIFY: &str = r#"
-import { readFileSync } from 'node:fs';
-import { parseRuntimeConfig } from '/app/build/runtime-config.js';
-try { parseRuntimeConfig(readFileSync(0, 'utf8')); }
-catch (error) { console.error(error.message); process.exitCode = 1; }
-"#;
 
 pub(crate) fn install(deployment: &Deployment, options: InstallOptions) -> Result<()> {
     install_selected(deployment, options, false)
@@ -109,10 +103,11 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
     )?;
 
     terminal::progress("Config", "Validating settings offline");
+    let mut target = None;
     let env = if let Some(credentials) = credentials {
         write_configuration(&image, &payload, &credentials)?;
         let env = read(&payload.join(".env.example"), "Read bootstrap settings")?;
-        if credentials.http.is_some() {
+        if credentials.separate_http().is_some() {
             replace_setting(
                 &env,
                 "HTTP_WIREGUARD_CONFIG",
@@ -129,9 +124,9 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
         };
         let config = fs::read(config_path)
             .map_err(|error| Error::io("Read existing configuration", error))?;
-        let mut command = docker::offline_node(&image, true);
-        command.args(["--input-type=module", "-e", VERIFY]);
-        docker::exchange(command, "Validate existing configuration", &config)?;
+        target = Some(operations::Operations::from_config(
+            deployment, &image, &config,
+        )?);
         read(&path.join(".env"), "Read deployment settings")?
     };
     let env = replace_setting(&env, "CHROMLER_IMAGE", &image)?;
@@ -161,6 +156,9 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
     let staged = Deployment {
         path: payload.clone(),
     };
+    if let Some(ops) = &target {
+        ops.check_bundle(&staged)?;
+    }
     let dependencies = staged.capture(&["config", "--images", "vpn"])?;
     if dependencies.trim().is_empty() {
         return Err(Error::docker(
@@ -173,9 +171,9 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
 
     terminal::progress("Install", "Saving the deployment and launcher");
     transaction::commit(stage, &payload, path, &launcher, existing)?;
-    if update {
+    if let Some(ops) = target.filter(|_| update) {
         deployment.check_project_owner(deployment::Ownership::Reserve)?;
-        operations::apply(deployment, Group::All)
+        ops.apply_all()
     } else {
         println!("Installed to {}.", path.display());
         println!(

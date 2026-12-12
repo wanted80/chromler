@@ -29,3 +29,14 @@ await test('ordinary pages mentioning CAPTCHA do not become false challenges', (
   )
   assert.throws(() => validatePageContent('<h1>Page</h1>', 'https://example.test', '['), /selector is invalid/)
 })
+
+await test('selectors must match elements in the response document', () => {
+  const html = '<main><p data-item="42">Item</p></main>'
+  validatePageContent(html, 'https://example.test', 'main > p[data-item="42"]:first-child')
+  for (const selector of ['section', '<section>', '<main></main>', '[']) {
+    assert.throws(
+      () => validatePageContent(html, 'https://example.test', selector),
+      (error: unknown) => error instanceof CrawlContentError && error.code === 'CONTENT_MISMATCH',
+    )
+  }
+})

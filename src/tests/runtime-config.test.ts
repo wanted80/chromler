@@ -15,6 +15,14 @@ const minimal = {
   chromler: {},
 }
 
+await test('configured browser binaries must be outside the directories owned by the updater', () => {
+  const parse = (executablePath: string) =>
+    parseRuntimeConfig(JSON.stringify({ ...minimal, chromler: { browser: { executablePath } } }))
+  for (const path of ['installations/1.2.3.4/chrome', 'other/../staging/chrome', '/staging/./chrome'])
+    assert.throws(() => parse('/app/browsers/' + path), /chromler.browser.executablePath/)
+  assert.doesNotThrow(() => parse('/app/browsers/staging-custom/chrome'))
+})
+
 await test('browser updates and scheduling default on and accept explicit opt-outs', () => {
   const parseUpdates = (browserUpdates = {}) =>
     parseRuntimeConfig(JSON.stringify({ ...minimal, chromler: { browserUpdates } })).chromler.browserUpdates
@@ -76,6 +84,7 @@ await test('JSONC accepts comments/trailing commas; all defaults match the refer
   const defaults = parseRuntimeConfig(JSON.stringify(minimal))
   assert.deepEqual(config, defaults)
   assert.equal(config.debug.enabled, false)
+  assert.equal(config.vpns.browser.enabled, true)
   assert.equal(config.vpns.http.enabled, false)
   assert.deepEqual(JSON.parse(await readFile('config.schema.json', 'utf8')), configurationSchema)
 })

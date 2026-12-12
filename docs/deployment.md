@@ -45,6 +45,15 @@ Use `--image chromler:local` to reuse a local build or pass a published tag or d
 specific release. `--http-provider`, `--http-country` and optional `--http-wireguard` configure
 the second tunnel. Run `chromler install --help` for all options.
 
+For a new standalone HTTP proxy, supply just the HTTP credential. For example, run
+
+```sh
+chromler install --non-interactive --http-only \
+  --http-provider airvpn --http-country Spain --http-wireguard /path/to/provider.conf
+chromler start
+chromler check http
+```
+
 Re-running the installer refreshes managed files and selects the requested image while preserving
 `config.jsonc`, all other `.env` settings, credentials and saved Docker volumes. For source installations, `chromler update` rebuilds from that checkout and applies the new image.
 A conflicting launcher or unrelated nonempty directory is rejected. Run one installation or
@@ -56,7 +65,7 @@ Use a distinct project name for each deployment directory. The CLI records direc
 in the empty `chromler-owner-<project>` Docker volume and retains that record across `down`.
 Offline setup also records the directory in the state volume for direct Compose use.
 For legacy volumes whose containers were removed before ownership was recorded, confirm the
-original project name and directory, then run `docker compose create vpn-config` in that directory.
+original project name and directory, then run `docker compose create vpn-release` in that directory.
 It creates a stopped setup container so `chromler validate` can verify and record ownership.
 
 `.env` selects the image, file mounts, localhost ports, Docker project name and container health
@@ -124,15 +133,33 @@ The installer creates a minimal `config.jsonc` like this:
 }
 ```
 
-Both providers and country lists are required, even while HTTP is disabled. Browser updates are
+Both providers and country lists are required, even for a disabled role. Browser updates are
 scheduled by default. The HTTP proxy, on-demand crawl observations and response-triggered VPN recovery each require
 opting in. JSONC supports comments and trailing commas. Run `chromler config example` to see the
 annotated defaults and add the settings you want to customize. See the [settings guide](configuration.md#find-and-apply-a-setting)
 and [JSON Schema](../config.schema.json).
 
-The browser and HTTP VPN can reuse one provider/device file only with disjoint country pools. Renamed
-copies are still the same identity. A separate HTTP device file is selected with
-`HTTP_WIREGUARD_CONFIG`; independent providers or identities may use overlapping countries. See
+## Choose which VPNs run
+
+Set both flags in the same `config.jsonc`. The CLI uses them on `start`, full `apply` and `update`.
+
+| Mode                         | `vpns.browser.enabled` | `vpns.http.enabled` | Exit checks              |
+| ---------------------------- | ---------------------- | ------------------- | ------------------------ |
+| Browser and worker (default) | `true`                 | `false`             | `chromler check browser` |
+| Standalone HTTP proxy        | `false`                | `true`              | `chromler check http`    |
+| Both                         | `true`                 | `true`              | Run both checks          |
+
+Use `chromler apply http` or `chromler apply browser` to change just that group. The browser
+worker runs with the browser VPN and serves the API, dashboard data and cached HTTP status.
+With only HTTP running, the proxy listens on localhost port 8888 by default and `chromler check http`
+verifies its exit in the proxy's network namespace. The worker endpoints are unavailable.
+
+For one WireGuard file, set `BROWSER_WIREGUARD_CONFIG` in `.env` and leave `HTTP_WIREGUARD_CONFIG`
+empty. The installer does this when you specify `--http-provider` and omit `--http-wireguard`.
+Use disjoint country pools for the same provider and key, for example Spain for the browser and
+Sweden for HTTP. Renamed copies still have the same identity. To use separate credentials, set
+`HTTP_WIREGUARD_CONFIG` to the HTTP device file. An HTTP-only install sets it automatically.
+Independent providers or identities may use overlapping countries. See
 [provider requirements](providers.md). Keep at most two
 VPN sessions, including other consumers of the account. Browser countries must have a supported
 [locale/timezone mapping](configuration.md#automatic-worker-browser-profiles).
@@ -148,7 +175,7 @@ chromler status
 ```
 
 `pull` downloads images. `validate` checks JSONC and VPN identities offline. `start` generates settings,
-starts the configured services, waits for VPN health, attaches the worker, and verifies its exit.
+starts the configured services, waits for VPN health and verifies each active exit.
 `check browser` and `check http` verify VPN health and exit. When the worker is stopped,
 `check http` runs a one-shot verifier inside the existing HTTP VPN namespace. Both paths use the
 same persisted metadata lookup cooldowns and service wait limit. `status` lists
@@ -191,17 +218,21 @@ chromler apply chromler
 chromler check browser
 ```
 
-| Change                                                                  | Apply command             |
-| ----------------------------------------------------------------------- | ------------------------- |
-| Chromler timing, browser profile, rotation or browser-update settings   | `chromler apply chromler` |
-| Browser VPN pool, browser API/status ports or browser VPN configuration | `chromler apply browser`  |
-| HTTP VPN pool, proxy port or `vpns.http.enabled`                        | `chromler apply http`     |
-| Worker observation settings or `debug.enabled`                          | `chromler apply debug`    |
-| Several groups or deployment structure                                  | `chromler apply`          |
+| Change                                                                | Apply command             |
+| --------------------------------------------------------------------- | ------------------------- |
+| Chromler timing, browser profile, rotation or browser-update settings | `chromler apply chromler` |
+| Browser VPN pool, API/status ports or `vpns.browser.enabled`          | `chromler apply browser`  |
+| HTTP VPN pool, proxy port or `vpns.http.enabled`                      | `chromler apply http`     |
+| Worker observation settings or `debug.enabled`                        | `chromler apply debug`    |
+| Several groups or deployment structure                                | `chromler apply`          |
 
 To release the HTTP VPN's country pool, set `vpns.http.enabled` to `false` and run
 `chromler apply http`. This stops the HTTP tunnel and releases its staged and applied settings.
 A subsequent browser apply can use those countries. Applying all settings performs these steps in order.
+Disabling the browser group works the same way. It stops the worker and browser VPN together.
+To pause a group while retaining its pool, use `chromler stop browser` or `chromler stop http`.
+The VPNs and worker use [Docker’s `unless-stopped` policy](https://docs.docker.com/engine/containers/start-containers-automatically/).
+After Docker restarts, a group you stopped stays stopped. Running `chromler start` applies both enable flags again.
 
 `start` and `apply` perform the same complete application. Targeted commands reduce interruptions.
 The helper follows JSONC enable flags and selects Compose profiles itself. Run one helper at a time.
@@ -244,8 +275,10 @@ chromler stop
 `restart` reconnects an existing VPN with its applied settings; it does not apply edits or guarantee
 a different exit. Browser restart also stops and recreates the worker. Chromler-owned recovery uses
 the authenticated control API and preserves the running containers and accepted requests.
-For a shared-identity country swap, edit both pools and use `chromler swap-pools`; the helper
-stops both VPNs and worker before generating the new pair.
+For a shared-identity country swap, edit both pools and use `chromler swap-pools`. The helper
+validates both WireGuard inputs, the proposed country pools and any retained browser control
+credential before stopping either VPN or the worker. It repeats these checks under the setup
+lock before staging the replacements. A first installation creates its credential during staging.
 
 `stop` retains containers and volumes. `down` removes project containers/networks and retains volumes.
 Use `chromler --dir /path/to/deployment status` to select a deployment. The installed command remembers

@@ -108,6 +108,149 @@ await test('native HTTP metadata requires no external lookups; native browser re
   assert.deepEqual(f.calls, [{ role: 'browser', service: 'ipify' }])
 })
 
+for (const cacheMs of [0, 60000]) {
+  await test(`explicit exit verification reports its own outcome with cacheMs=${cacheMs}`, async (t) => {
+    const f = await fixture(t)
+    f.options.verification.cacheMs = cacheMs
+    f.observations.browser = native()
+    const verify = () => f.coordinator.checkWithWait('browser', 0, new AbortController().signal)
+    const checked = await verify()
+    assert.equal(checked.verified, true)
+    assert.equal(checked.verifiedAt, f.now())
+    assert.equal(f.coordinator.snapshot('browser').verified, cacheMs > 0)
+    f.advance(1100)
+    f.respond(async () => new Response(null, { status: 429, headers: { 'Retry-After': '90' } }))
+    for (let i = 0; i < 2; i++)
+      await assert.rejects(
+        verify(),
+        (error) =>
+          error instanceof WorkerError && error.code === 'VPN_UNAVAILABLE' && (error.retryAfterMs ?? 0) > 80000,
+      )
+    if (cacheMs) assert.deepEqual(await f.coordinator.check('browser'), result)
+    assert.equal(f.calls.length, 2)
+  })
+}
+
+await test('verification expiring during observation never starts a provider lookup', async (t) => {
+  const f = await fixture(t)
+  f.observations.browser = native()
+  await f.coordinator.check('browser', true)
+  f.advance(1100)
+  let observed = false
+  t.mock.method(f.options, 'observe', async () => {
+    await wait(100)
+    observed = true
+    return native()
+  })
+  f.respond(async () => new Response(null, { status: 429, headers: { 'Retry-After': '90' } }))
+  await assert.rejects(f.coordinator.checkWithWait('browser', 15, new AbortController().signal), {
+    code: 'VPN_UNAVAILABLE',
+    message: 'VPN verification timed out',
+  })
+  assert.equal(observed, false)
+  // An ordinary caller can still join the observation and use its valid cache.
+  assert.deepEqual(await f.coordinator.check('browser'), result)
+  assert.equal(observed, true)
+  assert.equal(f.calls.length, 1)
+  assert.equal(f.coordinator.snapshot('browser').nextRetryAt, null)
+})
+
+await test('an expired queued check consumes no provider slot and cannot cool down the other role', async (t) => {
+  const f = await fixture(t)
+  f.options.timing.ipifyIntervalMs = 80
+  f.observations.browser = native()
+  f.observations.http = native()
+  f.respond(async (role) =>
+    role === 'http' ? new Response(IP) : new Response(null, { status: 429, headers: { 'Retry-After': '90' } }),
+  )
+  await f.coordinator.check('http', true)
+  await assert.rejects(f.coordinator.checkWithWait('browser', 15, new AbortController().signal), {
+    message: 'VPN verification timed out',
+  })
+  await wait(100)
+  f.advance(100)
+  assert.equal(f.coordinator.snapshot('browser').nextRetryAt, null)
+  assert.deepEqual(await f.coordinator.check('http', true), result)
+  assert.deepEqual(
+    f.calls.map(({ role }) => role),
+    ['http', 'http'],
+  )
+})
+
+await test('a background check still uses the shared slot after an operator times out', async (t) => {
+  const f = await fixture(t)
+  f.options.timing.ipifyIntervalMs = 80
+  f.observations.browser = native()
+  f.observations.http = native()
+  await f.coordinator.check('http', true)
+  const operator = assert.rejects(f.coordinator.checkWithWait('browser', 15, new AbortController().signal), {
+    message: 'VPN verification timed out',
+  })
+  const background = f.coordinator.check('browser')
+  await operator
+  assert.deepEqual(await background, result)
+  assert.deepEqual(
+    f.calls.map(({ role }) => role),
+    ['http', 'browser'],
+  )
+})
+
+await test('one cancelled waiter leaves a shared lookup failure observable by other callers', async (t) => {
+  const f = await fixture(t)
+  f.observations.browser = native()
+  const caller = new AbortController()
+  let started!: () => void
+  const entered = new Promise<void>((resolve) => {
+    started = resolve
+  })
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  f.respond(async () => {
+    started()
+    await gate
+    return new Response(null, { status: 429, headers: { 'Retry-After': '90' } })
+  })
+  const first = assert.rejects(f.coordinator.check('browser', true, caller.signal), { name: 'AbortError' })
+  await entered
+  const second = assert.rejects(f.coordinator.check('browser', true), { code: 'VPN_UNAVAILABLE' })
+  caller.abort()
+  await first
+  release()
+  await second
+  assert.equal(f.calls.length, 1)
+  assert.ok(f.coordinator.snapshot('browser').nextRetryAt! > f.now() + 80000)
+})
+
+await test('a fresh caller joining background revalidation cannot inherit its cache fallback', async (t) => {
+  const f = await fixture(t)
+  await f.coordinator.tick()
+  f.advance(60000)
+  await f.coordinator.check('browser')
+  f.advance(30000)
+  let release!: (response: Response) => void
+  let begin!: () => void
+  const lookup = new Promise<Response>((resolve) => {
+    release = resolve
+  })
+  const started = new Promise<void>((resolve) => {
+    begin = resolve
+  })
+  f.respond(() => {
+    begin()
+    return lookup
+  })
+  const ordinary = f.coordinator.check('browser')
+  await started
+  const explicit = f.coordinator.check('browser', true)
+  await wait(1)
+  release(new Response(null, { status: 429, headers: { 'Retry-After': '90' } }))
+  await assert.rejects(explicit, { code: 'VPN_UNAVAILABLE' })
+  assert.deepEqual(await ordinary, result)
+  assert.equal(f.calls.length, 3)
+})
+
 await test('short standalone checks can use a health streak observed between invocations', async (t) => {
   const f = await fixture(t)
   f.observations.http = { ...missing(), healthySince: f.now() }
@@ -488,7 +631,7 @@ await test('a recovered exit with a month-long Retry-After does not enter a mill
   await f.coordinator.check('browser')
   f.advance(30000)
   f.respond(async () => new Response(null, { status: 429, headers: { 'Retry-After': '2678400' } }))
-  await f.coordinator.check('browser', true)
+  await assert.rejects(f.coordinator.check('browser', true), { code: 'VPN_UNAVAILABLE' })
   assert.ok(f.coordinator.snapshot('browser').nextRetryAt! - f.now() > 2147483647)
   const observations = t.mock.method(f.options, 'observe')
   await wait(25)

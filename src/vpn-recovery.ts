@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { writeAtomic } from './atomic-state.ts'
 import { type BrowserVpnExit } from './vpn-metadata.ts'
 import { type RecoverySettings } from './operational-settings.ts'
-import { WorkerError, VpnVerificationPending } from './worker-policy.ts'
+import { type SitePolicy, WorkerError, VpnVerificationPending } from './worker-policy.ts'
 
 type RecoveryState = {
   version: 2
@@ -52,6 +52,7 @@ export class VpnRecovery {
     readonly settings: RecoverySettings,
     private readonly path: string | undefined,
     private readonly hooks: {
+      policy?: SitePolicy
       healthy: (signal: AbortSignal) => Promise<boolean>
       reconnect: (signal: AbortSignal) => Promise<void>
       stop: (signal: AbortSignal) => Promise<void>
@@ -125,6 +126,7 @@ export class VpnRecovery {
     )
       throw new Error('Invalid tunnel settlement state; refusing to discard persisted deadlines')
     this.state = state
+    await this.hooks.policy?.mirrorOriginStops(state.originBudgets)
     if (state.phase === 'recovering' && state.deadline <= Date.now()) await this.backoff('RECOVERY_INTERRUPTED')
   }
 
@@ -159,7 +161,10 @@ export class VpnRecovery {
   }
 
   originFailure(origin: string, now = Date.now()): WorkerError | undefined {
-    const retryAt = this.state.originBudgets[origin]?.retryAt ?? 0
+    const retryAt = Math.max(
+      this.state.originBudgets[origin]?.retryAt ?? 0,
+      this.hooks.policy?.recoveryDeadline(origin) ?? 0,
+    )
     if (retryAt > now)
       return new WorkerError(
         'SITE_VPN_RECOVERY_EXHAUSTED',
@@ -453,7 +458,10 @@ export class VpnRecovery {
   private async save(): Promise<void> {
     if (!this.path) return
     const path = this.path
-    this.saving = this.saving.then(() => writeAtomic(path, this.state))
+    this.saving = this.saving.then(async () => {
+      await this.hooks.policy?.mirrorOriginStops(this.state.originBudgets)
+      await writeAtomic(path, this.state)
+    })
     try {
       await this.saving
     } catch {

@@ -48,6 +48,10 @@ The installer pins the Docker image digest, copies your WireGuard file with rest
 and installs the command in `~/.local/bin`. The dashboard runs in the terminal. Press **2** for
 diagnostics and **Q** to exit.
 
+Run the browser worker, the HTTP proxy, or both. The [VPN settings](docs/deployment.md#choose-which-vpns-run)
+let you share a WireGuard file with separate country pools or supply a second device file.
+Use `chromler install --http-only` for a new standalone proxy.
+
 See the [deployment guide](docs/deployment.md) for your first crawl and updates. To remove the
 deployment while preserving configuration, credentials and saved cooldowns, use
 [`chromler uninstall`](docs/deployment.md#uninstall).

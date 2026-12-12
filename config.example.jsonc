@@ -46,10 +46,12 @@
   // mounts selected by .env, never here. Sharing an account differs from sharing a WireGuard identity. Both
   // generated/status volumes must remain separate.
   "vpns": {
-    // Browser VPN settings. Required object with explicit provider and countries; other omitted settings use
-    // child defaults. Regenerate this VPN setup and recreate its VPN after edits. Browser VPN replacement
-    // also requires worker reattachment.
+    // Browser VPN and worker settings. Provide a provider and countries even when disabled. Apply the
+    // browser group after edits.
     "browser": {
+      // Start the browser VPN and worker together. Default true. Set false and enable the HTTP VPN for a
+      // standalone HTTP proxy without Chromium.
+      "enabled": true,
       // Native WireGuard provider; required lowercase identifier even when this tunnel is disabled. Choose
       // airvpn, fastestvpn, ivpn, mullvad, nordvpn, protonvpn, surfshark or windscribe. No default is
       // assumed on omission. Credentials must match this provider; regenerate and recreate the VPN after
@@ -358,10 +360,10 @@
       // VPN_UNAVAILABLE before target access. Apply browser VPN configuration before starting the worker;
       // profile-only edits require worker recreation.
       "os": "windows",
-      // Chromium executable absolute path inside the image; string, default /usr/bin/chromium. Empty is
-      // invalid. The service passes this explicitly and does not use PUPPETEER_EXECUTABLE_PATH overrides.
-      // Changing binaries may affect fingerprint compatibility; mount/build the binary first, then restart
-      // worker.
+      // Chromium executable absolute path inside the image; string, default /usr/bin/chromium. Keep this
+      // path and its symlink target outside /app/browsers/installations and /app/browsers/staging. The
+      // service passes this explicitly and does not use PUPPETEER_EXECUTABLE_PATH overrides. Changing
+      // binaries may affect fingerprint compatibility; mount/build the binary first, then restart worker.
       "executablePath": "/usr/bin/chromium",
       // Resource types aborted before download; array, default ["image","media"] blocks embedded page
       // assets. Direct image documents submitted as the job URL still download. Empty permits all resources

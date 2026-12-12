@@ -23,6 +23,7 @@ export type MetadataObservation = {
 }
 type Exit = HttpVpnStatus & { source: 'gluetun' | 'recovered'; verifiedAt: number | null; version: string }
 type Retry = { failures: number; retryAt: number }
+class UnusedLookup extends Error {}
 type State = {
   observation?: MetadataObservation
   fingerprint?: string
@@ -34,12 +35,19 @@ type State = {
   reason: string | null
   tunnelFailed: boolean
   pending?: Promise<HttpVpnStatus>
+  waiters: Set<AbortSignal | undefined>
   sampling?: Promise<MetadataObservation>
   transition?: string
   revalidation?: ReturnType<typeof setTimeout>
 }
 const roles = ['browser', 'http'] as const
-const emptyState = (): State => ({ observedAt: 0, generation: 0, reason: 'metadata pending', tunnelFailed: false })
+const emptyState = (): State => ({
+  observedAt: 0,
+  generation: 0,
+  reason: 'metadata pending',
+  tunnelFailed: false,
+  waiters: new Set(),
+})
 const validDeadline = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 const validRetryAt = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
 
@@ -329,6 +337,9 @@ export class VpnMetadataCoordinator {
   }
 
   private async lookup(role: VpnRole, service: MetadataService): Promise<string> {
+    // A scheduled refresh has no signal. Once dispatched, finish reading even if all callers leave
+    // so a provider's Retry-After still applies to both roles.
+    const needed = () => Array.from(this.states[role].waiters).some((signal) => !signal?.aborted)
     // FIFO per provider prevents one role starving the other at the same polling boundary.
     const previous = this.gates[service]
     let release!: () => void
@@ -337,6 +348,7 @@ export class VpnMetadataCoordinator {
     })
     try {
       await abortable(previous, this.shutdown.signal)
+      if (!needed()) throw new UnusedLookup()
       const origin = new URL(metadataServices[service]).origin
       const cooldown = this.policy.waitMs(origin, this.now())
       const spacing = Math.max(0, this.persisted.services[service] - this.now())
@@ -349,9 +361,17 @@ export class VpnMetadataCoordinator {
         )
       if (spacing > 0) await delay(spacing, undefined, { signal: this.shutdown.signal })
       if (this.failed) throw new Error('metadata state unavailable')
+      if (!needed()) throw new UnusedLookup()
+      const previousSlot = this.persisted.services[service]
       this.persisted.services[service] =
         this.now() + (service === 'ifconfig' ? this.timing.ifconfigIntervalMs : this.timing.ipifyIntervalMs)
       await this.save()
+      if (!needed()) {
+        this.persisted.services[service] = previousSlot
+        await this.save()
+        throw new UnusedLookup()
+      }
+      this.shutdown.signal.throwIfAborted()
       const timeout =
         role === 'browser' && service === 'ipify'
           ? Math.min(
@@ -405,12 +425,30 @@ export class VpnMetadataCoordinator {
   }
 
   async check(role: VpnRole, fresh = false, signal?: AbortSignal): Promise<HttpVpnStatus> {
-    await this.load()
+    const wait = <T>(operation: Promise<T>) => (signal ? abortable(operation, signal) : operation)
+    signal?.throwIfAborted()
+    await wait(this.load())
     signal?.throwIfAborted()
     if (this.failed || this.shutdown.signal.aborted) throw this.unavailable(role)
-    const observation = await this.sample(role)
+    const observation = await wait(this.sample(role))
+    // A caller can leave during a shared observation. It must not start a new provider lookup.
+    signal?.throwIfAborted()
+    if (this.failed || this.shutdown.signal.aborted) throw this.unavailable(role)
     const state = this.states[role]
-    if (state.pending) return signal ? abortable(state.pending, signal) : state.pending
+    // Share only the lookup. Each caller decides whether cached evidence is acceptable.
+    const waitForLookup = async (pending: Promise<HttpVpnStatus>) => {
+      state.waiters.add(signal)
+      try {
+        return await wait(pending)
+      } catch (error) {
+        signal?.throwIfAborted()
+        // A live caller may have joined while the unused reservation was being released.
+        if (error instanceof UnusedLookup) return this.check(role, fresh, signal)
+        if (!fresh && this.verified(role)) return this.status(role)
+        throw error
+      }
+    }
+    if (state.pending) return waitForLookup(state.pending)
     const evidence = this.evidence(role, observation)
     const exit = this.usable(role)
     if (
@@ -428,7 +466,7 @@ export class VpnMetadataCoordinator {
       throw this.unavailable(role)
     }
     if (this.now() < this.persisted.roles[role].retryAt) {
-      if (this.verified(role)) return this.status(role)
+      if (!fresh && this.verified(role)) return this.status(role)
       throw this.unavailable(role)
     }
     const generation = state.generation
@@ -492,6 +530,11 @@ export class VpnMetadataCoordinator {
         state.reason = null
         return this.status(role)
       } catch (error) {
+        if (error instanceof UnusedLookup) {
+          retry.retryAt = previousRetryAt
+          await this.save()
+          throw error
+        }
         if (error instanceof VpnVerificationPending) {
           const deadline = this.now() + (error.retryAfterMs ?? this.timing.healthIntervalMs)
           retry.retryAt = Math.max(previousRetryAt, Math.min(Number.MAX_SAFE_INTEGER, deadline))
@@ -501,16 +544,16 @@ export class VpnMetadataCoordinator {
         }
         state.reason = 'verification failed: ' + (error instanceof Error ? error.message : 'lookup unavailable')
         await this.save()
-        if (this.verified(role)) return this.status(role)
         throw this.unavailable(role)
       } finally {
         this.log(role)
         this.scheduleRevalidation(role)
       }
     })().finally(() => {
+      state.waiters.clear()
       state.pending = undefined
     })
-    return signal ? abortable(state.pending, signal) : state.pending
+    return waitForLookup(state.pending)
   }
 
   async tick(): Promise<void> {
@@ -533,11 +576,23 @@ export class VpnMetadataCoordinator {
     for (;;) {
       try {
         const status = await this.check(role, true, checkSignal)
-        return { ...status, ...this.snapshot(role) }
+        const snapshot = this.snapshot(role)
+        if (snapshot.exitIp !== status.exitIp || snapshot.verifiedAt === null || snapshot.failureReason)
+          throw this.unavailable(role)
+        // A successful explicit check is verified even when cacheMs disables subsequent reuse.
+        return { ...snapshot, verified: true }
       } catch (error) {
+        signal.throwIfAborted()
+        if (checkSignal.aborted)
+          throw new VpnVerificationPending(
+            'VPN_UNAVAILABLE',
+            'VPN verification timed out',
+            503,
+            this.unavailable(role).retryAfterMs,
+          )
         const wait =
           error instanceof WorkerError && error.retryAfterMs ? error.retryAfterMs : this.timing.healthIntervalMs
-        if (checkSignal.aborted || this.now() + wait >= deadline) throw error
+        if (this.now() + wait >= deadline) throw error
         await delay(wait, undefined, { signal: checkSignal })
       }
     }

@@ -218,7 +218,19 @@ export const configurationSchema: Schema & { $schema: string; $id: string } = {
       vpns: object(
         'Independent provider WireGuard pools. Required object. Credentials belong only in read-only secret mounts selected by .env, never here. Sharing an account differs from sharing a WireGuard identity. Both generated/status volumes must remain separate.',
         {
-          browser: vpn('Netherlands', 'Browser'),
+          browser: object(
+            'Browser VPN and worker settings. Provide a provider and countries even when disabled. Apply the browser group after edits.',
+            {
+              enabled: {
+                type: 'boolean',
+                default: true,
+                description:
+                  'Start the browser VPN and worker together. Default true. Set false and enable the HTTP VPN for a standalone HTTP proxy without Chromium.',
+              },
+              ...vpn('Netherlands', 'Browser').properties,
+            },
+            ['provider', 'countries'],
+          ),
           http: object(
             'Optional HTTP transport VPN. Required configuration object with explicit provider and countries; other omitted settings use child defaults. Enabling it also requires Compose profile http. Changes affect HTTP setup/VPN only unless changing shared country pools.',
             {
@@ -423,7 +435,7 @@ export const configurationSchema: Schema & { $schema: string; $id: string } = {
               },
               executablePath: {
                 ...string(
-                  'Chromium executable absolute path inside the image; string, default /usr/bin/chromium. Empty is invalid. The service passes this explicitly and does not use PUPPETEER_EXECUTABLE_PATH overrides. Changing binaries may affect fingerprint compatibility; mount/build the binary first, then restart worker.',
+                  'Chromium executable absolute path inside the image; string, default /usr/bin/chromium. Keep this path and its symlink target outside /app/browsers/installations and /app/browsers/staging. The service passes this explicitly and does not use PUPPETEER_EXECUTABLE_PATH overrides. Changing binaries may affect fingerprint compatibility; mount/build the binary first, then restart worker.',
                   '/usr/bin/chromium',
                 ),
                 pattern: '^/[A-Za-z0-9/_.-]+$',

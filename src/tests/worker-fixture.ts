@@ -4,6 +4,16 @@ import { createChromlerSession, type CrawlRequestOptions, CrawlHttpError, CrawlC
 
 import { createWorker, type WorkerOptions } from '../worker.ts'
 import { getBrowserProfileCountry } from '../browser-profiles/countries.ts'
+import { setTimeout as delay } from 'node:timers/promises'
+
+/** Keep cold Chromium startup outside fixtures that measure a navigation or response deadline. */
+export async function waitForFixtureBrowser(worker: Awaited<ReturnType<typeof createWorker>>) {
+  const deadline = Date.now() + 5000
+  while (!worker.browserStatus().ready) {
+    if (Date.now() >= deadline) throw new Error('Fixture browser did not become ready')
+    await delay(10)
+  }
+}
 
 /** One real HTTP coordinator and a loopback browser fixture, with deterministic VPN evidence. */
 export async function startFixtureWorker(local: string, options: Partial<WorkerOptions> = {}) {

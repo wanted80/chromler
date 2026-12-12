@@ -136,6 +136,9 @@ pub(crate) struct InstallOptions {
     pub(crate) bin_dir: Option<PathBuf>,
     #[arg(long)]
     pub(crate) non_interactive: bool,
+    /// Install just the HTTP proxy using the HTTP provider and WireGuard options.
+    #[arg(long, conflicts_with_all = ["provider", "country", "wireguard"])]
+    pub(crate) http_only: bool,
     #[arg(long)]
     pub(crate) provider: Option<String>,
     #[arg(long)]

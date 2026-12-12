@@ -4,10 +4,10 @@ import { browserTimingDefaults } from './operational-settings.ts'
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-import { Browser, type BrowserContext, Page, TimeoutError } from 'puppeteer'
+import { Browser, type BrowserContext, type HTTPRequest, Page, TimeoutError } from 'puppeteer'
 import { launchChrome } from './browser-launch.ts'
 
-import { navigateWithRetries, parseRetryAfter, CrawlHttpError } from './navigation.ts'
+import { navigateWithRetries, navigationFailure, parseRetryAfter, CrawlHttpError } from './navigation.ts'
 export { CrawlHttpError } from './navigation.ts'
 import { validatePageContent, type CrawlContentError } from './content-validation.ts'
 export { CrawlContentError } from './content-validation.ts'
@@ -793,6 +793,7 @@ async function configurePageForCrawl(
   browserFingerprintProfile: BrowserFingerprintProfile,
   browserVersion: string,
   fail: (error: unknown) => void,
+  respond: (request: HTTPRequest) => Promise<void> | undefined,
 ): Promise<void> {
   await page.setViewport(browserFingerprintProfile.viewport)
   await applyBrowserFingerprintProfile(
@@ -818,6 +819,8 @@ async function configurePageForCrawl(
       try {
         options.signal?.throwIfAborted()
         if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+          const local = respond(request)
+          if (local) return await local
           await options.navigationGuard?.(request.url())
         } else if (/^https?:\/\//.test(request.url())) {
           if ((await options.requestGuard?.(request.url())) === false) {
@@ -919,27 +922,31 @@ async function crawlPage(
       profile,
       runtime.versionString,
       (error) => failure.abort(error),
+      (request) => images?.respond(request),
     )
+    const pageLoadTimeoutMs = remainingTimeout(options, options.pageLoadTimeoutMs)
     images = await captureImageResponse(
       page,
       options.expectedSelector,
       (error) => failure.abort(error),
       async (error) => {
         blockedResourceUrls.add(error.url)
-        if (error.retryAfterMs || (error instanceof CrawlHttpError && error.status === 429))
-          blockedResourceOrigins.add(new URL(error.url).origin)
+        if (error.retryAfterMs || error.status === 429) blockedResourceOrigins.add(new URL(error.url).origin)
         await options.onResourceError?.(error)
       },
       progress,
       setPhase,
+      pageLoadTimeoutMs,
       options.onRetryAfter,
     )
     setPhase('navigation')
     const response = await navigateWithRetries(page, targetUrl, {
-      pageLoadTimeoutMs: remainingTimeout(options, options.pageLoadTimeoutMs),
+      pageLoadTimeoutMs,
       signal,
       retryDelayMs: options.timing.retryDelayMs,
       maxRetryDelayMs: options.timing.maxRetryDelayMs,
+      pendingDenial: images.pendingDenial,
+      transfer: images.transfer,
       get retries() {
         return images?.detected() || failure.signal.aborted ? 0 : options.retries
       },
@@ -996,12 +1003,10 @@ async function crawlPage(
       status: final.status,
     }
   } catch (caught) {
-    const error: unknown = failure.signal.aborted
-      ? failure.signal.reason
-      : options.signal?.aborted
-        ? options.signal.reason
-        : caught
-    throw rememberCrawlFailure(error, progress)
+    // The attempt timer can interrupt a later navigation, including during final HTML capture.
+    // Keep the first abort reason so page teardown cannot mask it with a protocol error.
+    const error: unknown = signal.aborted ? signal.reason : caught
+    throw rememberCrawlFailure(navigationFailure(error, images?.pendingDenial()), progress)
   } finally {
     options.diagnostics?.setPage()
     signal.removeEventListener('abort', abort)

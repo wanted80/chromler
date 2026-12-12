@@ -1,6 +1,7 @@
 import { providerFilters, type VpnProvider } from './vpn-providers.ts'
 import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
+import { relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getNodeValue, parseTree, printParseErrorCode, type Node as JsonNode, type ParseError } from 'jsonc-parser'
 import { configurationSchema, type Schema } from './config-schema.ts'
@@ -19,6 +20,11 @@ import type {
 } from './operational-settings.ts'
 import type { AutomaticBrowserOs } from './browser-profiles/automatic.ts'
 
+export function isManagedBrowserPath(path: string, root = '/app/browsers'): boolean {
+  const [directory] = relative(root, path).split(sep)
+  return directory === 'installations' || directory === 'staging'
+}
+
 export type VpnConfig = {
   provider: VpnProvider
   countries: string[]
@@ -33,7 +39,7 @@ export type RuntimeConfig = {
   version: 1
   setup: typeof setupDefaults
   httpStatus: typeof httpStatusDefaults
-  vpns: { browser: VpnConfig; http: VpnConfig & { enabled: boolean } }
+  vpns: Record<'browser' | 'http', VpnConfig & { enabled: boolean }>
   chromler: typeof requestDefaults & {
     browser: typeof browserTimingDefaults & {
       headless: boolean
@@ -214,6 +220,11 @@ export function parseRuntimeConfig(text: string, filename = 'config.jsonc'): Run
     semantic(
       'chromler.vpnRotation.cycleTimeoutMs',
       'must cover tunnelSettleMs, reconnectTimeoutMs and two control requests',
+    )
+  if (isManagedBrowserPath(chromler.browser.executablePath))
+    semantic(
+      'chromler.browser.executablePath',
+      'must be outside the managed browser installation and staging directories',
     )
   if (!chromler.browserUpdates.enabled) chromler.browserUpdates.automatic = false
   if (
