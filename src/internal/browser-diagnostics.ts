@@ -1,4 +1,5 @@
 import { type CrawlResult } from '../chromler.ts'
+import { sanitizedUrl } from '../diagnostics.ts'
 import { type RuntimeConfig, isPublicHttpsOrigin } from '../runtime-config.ts'
 import { WorkerError } from '../worker-policy.ts'
 import { type createWorker } from '../worker.ts'
@@ -13,7 +14,7 @@ import { waitForCreepjsPageReady } from './readiness.ts'
 export async function runBrowserDiagnostic(
   command: 'creepjs' | 'sannysoft',
   approved: unknown,
-  worker: Awaited<ReturnType<typeof createWorker>>,
+  worker: Pick<Awaited<ReturnType<typeof createWorker>>, 'submit' | 'browserStatus'>,
   config: RuntimeConfig,
   external?: AbortSignal,
 ) {
@@ -37,7 +38,7 @@ export async function runBrowserDiagnostic(
   const results: CrawlResult[] = []
   const observations = () =>
     results.map((result) => ({
-      url: result.finalUrl,
+      url: sanitizedUrl(result.finalUrl),
       browser: result.browserRuntimeInfo,
       profile: result.browserFingerprintProfile.id,
     }))
