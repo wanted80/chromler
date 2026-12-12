@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs'
 
 const read = (path) => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
 const pkg = JSON.parse(read('package.json'))
+const releaseConfig = JSON.parse(read('release-please-config.json'))
+assert.equal(releaseConfig.draft, true, 'Keep the release editable until the CLI assets are uploaded')
+assert.equal(releaseConfig['force-tag-creation'], true, 'Create the tag so the Container workflow runs for drafts')
 assert.equal(pkg.name, 'chromler')
 assert.equal(pkg.private, true, 'npm publication must remain disabled')
 assert.equal(pkg.license, 'MIT')
