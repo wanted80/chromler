@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/wanted80/chromler/compare/v1.1.0...v1.1.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **release:** upload CLI assets before publishing immutable releases ([#4](https://github.com/wanted80/chromler/issues/4)) ([48b9569](https://github.com/wanted80/chromler/commit/48b9569aa36e9b260b2a6260e18266128ccdf8f5))
+
 ## [1.1.0](https://github.com/wanted80/chromler/compare/v1.0.0...v1.1.0) (2026-12-12)
 
 
