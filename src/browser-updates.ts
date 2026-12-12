@@ -1,16 +1,29 @@
 import { execFile } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
-import { mkdir, readFile, rename, rm, access, readdir } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, access, readdir, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { writeAtomic } from './atomic-state.ts'
 import { type UpdateSettings, requestDefaults } from './operational-settings.ts'
-import { CrawlHttpError } from './navigation.ts'
+import { CrawlHttpError, parseRetryAfter } from './navigation.ts'
+import { isManagedBrowserPath } from './runtime-config.ts'
 import { SitePolicy, WorkerError } from './worker-policy.ts'
 
 const run = promisify(execFile)
+
+async function usableExecutable(path: string): Promise<boolean> {
+  try {
+    if ((await realpath(path)) !== path) return false
+    const file = await stat(path)
+    // Verify the extracted file without running it. The compatibility check launches it at activation.
+    return file.isFile() && file.size > 0 && file.uid === process.getuid?.() && (file.mode & 0o500) === 0o500
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) return false
+    throw error
+  }
+}
 type Installation = { version: string; executablePath: string }
 type BrowserState = {
   version: 1
@@ -81,8 +94,18 @@ export class BrowserUpdates {
     this.policy = new SitePolicy(join(root, 'download-policy.json'), 0, rateLimitCooldownMs)
   }
 
+  // The image slot can also be the only rollback copy. Never stage or prune over it.
+  private async checkImagePath(): Promise<void> {
+    if (
+      isManagedBrowserPath(this.imageExecutablePath, this.root) ||
+      isManagedBrowserPath(await realpath(this.imageExecutablePath), await realpath(this.root))
+    )
+      throw new Error('Configured browser executable is inside a managed browser directory')
+  }
+
   async load(): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 })
+    await this.checkImagePath()
     await this.policy.load()
     let data: unknown
     try {
@@ -246,6 +269,8 @@ export class BrowserUpdates {
         error.retryAfterMs,
       )
     }
+    const wait = parseRetryAfter(response.headers.get('retry-after') ?? undefined)
+    if (wait) await this.policy.cooldown(new Set([origin]), wait, 'server-cooldown')
     return response
   }
 
@@ -276,9 +301,25 @@ export class BrowserUpdates {
         'Stable Chrome for Testing has no supported build for this container',
         409,
       )
-    if (this.state.active.version === version) return this.state.active
-    if (this.state.staged?.version === version) return this.state.staged
+    if (this.state.active.version === version) {
+      if (!(await usableExecutable(this.state.active.executablePath))) throw new Error('Invalid active browser')
+      return this.state.active
+    }
     const destination = join(this.root, 'installations', version)
+    const binary = join(`chrome-${platform}`, 'chrome')
+    const candidate = { version, executablePath: join(destination, binary) }
+    if (
+      this.state.staged?.executablePath === candidate.executablePath &&
+      (await usableExecutable(candidate.executablePath))
+    )
+      return this.state.staged
+    if (this.state.previous?.version === version) {
+      if (!(await usableExecutable(this.state.previous.executablePath))) throw new Error('Invalid rollback browser')
+      this.state.staged = this.state.previous
+      await this.save()
+      return this.state.previous
+    }
+    await this.checkImagePath()
     const stage = join(this.root, 'staging')
     await rm(stage, { recursive: true, force: true })
     await mkdir(stage, { recursive: true, mode: 0o700 })
@@ -292,16 +333,12 @@ export class BrowserUpdates {
         throw new Error('Invalid Chrome archive paths')
       await run('unzip', ['-q', archive, '-d', stage], { signal })
       await rm(archive)
+      if (!(await usableExecutable(join(stage, binary)))) throw new Error('Missing or invalid Chrome executable')
       signal.throwIfAborted()
       await mkdir(dirname(destination), { recursive: true, mode: 0o700 })
-      // Reuse a retained previous version, otherwise commit the completed staged directory.
-      try {
-        await access(destination)
-      } catch {
-        await rename(stage, destination)
-      }
-      const candidate = { version, executablePath: join(destination, `chrome-${platform}`, 'chrome') }
-      await access(candidate.executablePath)
+      // Only a validated replacement may displace an orphan from an interrupted or invalid download.
+      await rm(destination, { recursive: true, force: true })
+      await rename(stage, destination)
       this.state.staged = candidate
       await this.save()
       return candidate
@@ -356,6 +393,7 @@ export class BrowserUpdates {
   }
 
   private async prune(): Promise<void> {
+    await this.checkImagePath()
     const retained = new Set([this.state.active, this.state.previous, this.state.staged].map((item) => item?.version))
     for (const name of await readdir(join(this.root, 'installations'))) {
       if (/^\d+\.\d+\.\d+\.\d+$/.test(name) && !retained.has(name))

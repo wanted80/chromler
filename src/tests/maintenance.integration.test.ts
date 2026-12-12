@@ -32,10 +32,16 @@ async function until(condition: () => boolean) {
 async function fixture(t: TestContext, overrides: Partial<WorkerOptions> = {}) {
   const root = await mkdtemp(join(tmpdir(), 'maintenance-'))
   const image = join(root, 'image-chrome')
-  const candidate = join(root, 'installations', version, 'chrome')
-  await mkdir(join(root, 'installations', version), { recursive: true })
+  const directory = join(
+    root,
+    'installations',
+    version,
+    process.arch === 'arm64' ? 'chrome-linux-arm64' : 'chrome-linux64',
+  )
+  const candidate = join(directory, 'chrome')
+  await mkdir(directory, { recursive: true })
   await writeFile(image, 'fixture')
-  await writeFile(candidate, 'fixture')
+  await writeFile(candidate, 'fixture', { mode: 0o700 })
   await writeFile(
     join(root, 'manifest.json'),
     JSON.stringify({

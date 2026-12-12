@@ -423,7 +423,7 @@ export const configurationSchema: Schema & { $schema: string; $id: string } = {
               },
               executablePath: {
                 ...string(
-                  'Chromium executable absolute path inside the image; string, default /usr/bin/chromium. Empty is invalid. The service passes this explicitly and does not use PUPPETEER_EXECUTABLE_PATH overrides. Changing binaries may affect fingerprint compatibility; mount/build the binary first, then restart worker.',
+                  'Chromium executable absolute path inside the image; string, default /usr/bin/chromium. Keep this path and its symlink target outside /app/browsers/installations and /app/browsers/staging. The service passes this explicitly and does not use PUPPETEER_EXECUTABLE_PATH overrides. Changing binaries may affect fingerprint compatibility; mount/build the binary first, then restart worker.',
                   '/usr/bin/chromium',
                 ),
                 pattern: '^/[A-Za-z0-9/_.-]+$',
