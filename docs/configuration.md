@@ -143,7 +143,12 @@ our ifconfig requests are limited to one per minute across both VPNs. Waiting fo
 not consume an additional failure attempt. Successful cached metadata is reverified after a worker
 restart. HTTP follows the applied HTTP pool without restarting the browser worker.
 
-Status/dashboard reads use cached evidence and never initiate external lookups. The HTTP success
+An explicit exit check requires a successful independent verification, including when the cache
+is disabled. If verification fails or the provider is cooling down, the command waits within its
+budget or returns an error with the available retry delay. If the check expires during local health
+sampling, it starts no provider lookup. Other callers can finish a shared check. Ordinary work may
+still use valid cached evidence. Status/dashboard reads use cached evidence and never initiate
+external lookups. The HTTP success
 contract remains `healthy`, `exitIp`, `country`, `countryCode`; errors retain the existing envelope and
 distinguish tunnel failure, pending metadata and failed verification. Browser `/status`, debug snapshots
 and internal operator status include `vpnMetadata` diagnostics with source, verification time, failure
