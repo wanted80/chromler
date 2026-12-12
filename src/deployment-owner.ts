@@ -14,7 +14,7 @@ export async function readDeploymentClaim(directory: string, adoptLegacy: boolea
 }
 
 /** Call under the shared setup lock before mutating retained volumes. */
-export async function reserveDeploymentState(root: string, claim: DeploymentClaim): Promise<void> {
+export async function reserveDeploymentState(root: string, claim: DeploymentClaim, dryRun = false): Promise<void> {
   const path = root + '/app/state/.deployment-owner.json'
   try {
     const owner: unknown = JSON.parse(await readFile(path, 'utf8'))
@@ -41,5 +41,5 @@ export async function reserveDeploymentState(root: string, claim: DeploymentClai
         )
     }
   }
-  await writeAtomic(path, claim.directory)
+  if (!dryRun) await writeAtomic(path, claim.directory)
 }

@@ -11,6 +11,38 @@ x-config: &config
   bind:
     create_host_path: false
 
+x-browser-source: &browser-source
+  type: bind
+  source: ${BROWSER_WIREGUARD_CONFIG:-./secrets/wireguard.conf}
+  target: /run/secrets/browser.conf
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-http-source: &http-source
+  type: bind
+  source: ${HTTP_WIREGUARD_CONFIG:-${BROWSER_WIREGUARD_CONFIG:-./secrets/wireguard.conf}}
+  target: /run/secrets/http.conf
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-deployment: &deployment
+  type: bind
+  source: ./compose.yaml
+  target: /run/chromler-deployment/compose.yaml
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-claimed-deployment: &claimed-deployment
+  type: bind
+  source: ${CHROMLER_DEPLOYMENT_DIR:-${PWD:-.}}/compose.yaml
+  target: /run/chromler-deployment/claimed-compose.yaml
+  read_only: true
+  bind:
+    create_host_path: false
+
 x-setup: &setup
   <<: *runtime
   user: '0:0'
@@ -18,39 +50,6 @@ x-setup: &setup
   network_mode: none
   environment:
     CHROMLER_DEPLOYMENT_DIR: ${CHROMLER_DEPLOYMENT_DIR:-${PWD:-.}}
-  volumes:
-    - *config
-    - type: bind
-      source: ${BROWSER_WIREGUARD_CONFIG:-./secrets/wireguard.conf}
-      target: /run/secrets/browser.conf
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${HTTP_WIREGUARD_CONFIG:-${BROWSER_WIREGUARD_CONFIG:-./secrets/wireguard.conf}}
-      target: /run/secrets/http.conf
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ./compose.yaml
-      target: /run/chromler-deployment/compose.yaml
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${CHROMLER_DEPLOYMENT_DIR:-${PWD:-.}}/compose.yaml
-      target: /run/chromler-deployment/claimed-compose.yaml
-      read_only: true
-      bind:
-        create_host_path: false
-    - chromler-state:/app/state
-    - browser-control:/browser-control
-    - wireguard-config:/browser-config
-    - http-wireguard-config:/http-config
-    - vpn-status:/browser-status:ro
-    - http-vpn-status:/http-status
-    - http-vpn-health:/http-health
   read_only: true
   cap_drop: [ALL]
   # Offline setup assigns owner-only control credentials to the runtime UID.
@@ -67,7 +66,7 @@ x-vpn: &vpn
     TZ: ${TZ:-UTC}
   sysctls:
     net.ipv6.conf.all.disable_ipv6: '1'
-  restart: always
+  restart: unless-stopped
   logging:
     driver: local
   healthcheck: &vpn-health
@@ -78,9 +77,20 @@ x-vpn: &vpn
     start_period: ${VPN_HEALTH_START_PERIOD:-30s}
 
 services:
-  vpn-config:
+  browser-vpn-config:
     <<: *setup
     command: ['browser']
+    volumes:
+      - *config
+      - *browser-source
+      - *deployment
+      - *claimed-deployment
+      - chromler-state:/app/state
+      - browser-control:/browser-control
+      - wireguard-config:/browser-config
+      - http-wireguard-config:/http-config:ro
+      - vpn-status:/browser-status:ro
+      - http-vpn-status:/http-status:ro
 
   vpn:
     <<: *vpn
@@ -91,7 +101,7 @@ services:
       - '127.0.0.1:${CHROMLER_API_PORT:-3000}:3000/tcp'
       - '127.0.0.1:${HTTP_STATUS_PORT:-3002}:3002/tcp'
     depends_on:
-      vpn-config:
+      browser-vpn-config:
         condition: service_completed_successfully
 
   worker:
@@ -127,7 +137,7 @@ services:
     environment:
       WORKER_HEALTH_REQUEST_TIMEOUT_MS: ${WORKER_HEALTH_REQUEST_TIMEOUT_MS:-4000}
     stop_grace_period: ${WORKER_STOP_GRACE_PERIOD:-30s}
-    restart: always
+    restart: unless-stopped
     logging:
       driver: local
     healthcheck:
@@ -147,6 +157,56 @@ services:
     <<: *setup
     profiles: [http]
     command: ['http']
+    volumes:
+      - *config
+      - *http-source
+      - *deployment
+      - *claimed-deployment
+      - chromler-state:/app/state
+      - browser-control:/browser-control:ro
+      - wireguard-config:/browser-config:ro
+      - http-wireguard-config:/http-config
+      - vpn-status:/browser-status:ro
+      # Previously installed launchers also use this service to disable HTTP during update.
+      - http-vpn-status:/http-status
+      - http-vpn-health:/http-health
+
+  # Older launchers resolve this name under --profile http and run "validate" and "browser".
+  # Keep both inputs here. Neither tunnel depends on this service.
+  vpn-config:
+    <<: *setup
+    profiles: [http]
+    command: ['validate']
+    volumes:
+      - *config
+      - *browser-source
+      - *http-source
+      - *deployment
+      - *claimed-deployment
+      - chromler-state:/app/state
+      - browser-control:/browser-control
+      - wireguard-config:/browser-config
+      - http-wireguard-config:/http-config
+      - vpn-status:/browser-status:ro
+      - http-vpn-status:/http-status:ro
+      - http-vpn-health:/http-health
+
+  # A disabled role can release its reservation after its source file has been removed.
+  vpn-release:
+    <<: *setup
+    profiles: [setup]
+    command: ['validate']
+    volumes:
+      - *config
+      - *deployment
+      - *claimed-deployment
+      - chromler-state:/app/state
+      - browser-control:/browser-control:ro
+      - wireguard-config:/browser-config
+      - http-wireguard-config:/http-config
+      - vpn-status:/browser-status
+      - http-vpn-status:/http-status
+      - http-vpn-health:/http-health
 
   http-vpn:
     <<: *vpn

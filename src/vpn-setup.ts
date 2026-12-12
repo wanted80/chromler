@@ -146,7 +146,45 @@ async function pruneRevisions(directory: string, active?: string): Promise<void>
   }
 }
 
-type SetupAction = Role | 'offline-both' | 'validate' | 'validate-disable-http' | 'disable-http'
+async function readControlKey(directory: string): Promise<string | undefined> {
+  try {
+    const key = (await readFile(directory + '/key', 'utf8')).trim()
+    if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid browser control credential')
+    return key
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+const actions = [
+  'browser',
+  'http',
+  'offline-both',
+  'validate-both',
+  'validate',
+  'validate-browser',
+  'validate-http',
+  'validate-disable-browser',
+  'validate-disable-http',
+  'disable-browser',
+  'disable-http',
+] as const
+type SetupAction = (typeof actions)[number]
+
+async function releasePool(root: string, name: Role): Promise<void> {
+  // The host has stopped this VPN. Revoke readiness before releasing its reservation.
+  const directory = root + '/' + name + '-config'
+  if (name === 'http') {
+    await rm(root + '/http-health/healthy-since', { force: true })
+    await writeFile(root + '/http-status/disabled', 'disabled\n', { mode: 0o644 })
+  }
+  await rm(directory + '/ready', { force: true })
+  await rm(root + '/' + name + '-status/applied.json', { force: true })
+  await rm(directory + '/staged.json', { force: true })
+  await rm(directory + '/current', { force: true })
+  await pruneRevisions(directory)
+}
 
 export async function prepareVpns(
   config: RuntimeConfig,
@@ -154,30 +192,37 @@ export async function prepareVpns(
   root = '',
   claim?: DeploymentClaim,
 ): Promise<void> {
-  const roles: Role[] = config.vpns.http.enabled ? ['browser', 'http'] : ['browser']
-  if (role === 'http' && !config.vpns.http.enabled) throw new Error('vpns.http.enabled must be true')
-  const inputs = {
-    browser: await readFile(root + '/run/secrets/browser.conf', 'utf8'),
-    http: config.vpns.http.enabled ? await readFile(root + '/run/secrets/http.conf', 'utf8') : '',
+  const disable =
+    role === 'disable-http' || role === 'validate-disable-http'
+      ? 'http'
+      : role === 'disable-browser' || role === 'validate-disable-browser'
+        ? 'browser'
+        : undefined
+  if (disable && config.vpns[disable].enabled)
+    throw new Error('Disable the ' + disable + ' VPN before releasing its pool')
+  const pair = role === 'validate-both' || role === 'offline-both'
+  const roles: Role[] = disable
+    ? []
+    : role === 'browser' || role === 'validate-browser'
+      ? ['browser']
+      : role === 'http' || role === 'validate-http'
+        ? ['http']
+        : (['browser', 'http'] as const).filter((name) => pair || config.vpns[name].enabled)
+  const staged = new Map<Role, AppliedVpn>()
+  const output = new Map<Role, string>()
+  for (const name of roles) {
+    const vpn = config.vpns[name]
+    if (!vpn.enabled) throw new Error('vpns.' + name + '.enabled must be true')
+    const input = await readFile(root + '/run/secrets/' + name + '.conf', 'utf8')
+    staged.set(name, {
+      version: 2,
+      provider: vpn.provider,
+      identity: wireguardIdentity(input),
+      countries: vpn.countries,
+    })
+    output.set(name, prepareWireguardConfig(input, vpn.provider))
   }
-  const staged = Object.fromEntries(
-    roles.map((name) => [
-      name,
-      {
-        version: 2 as const,
-        provider: config.vpns[name].provider,
-        identity: wireguardIdentity(inputs[name]),
-        countries: config.vpns[name].countries,
-      },
-    ]),
-  ) as Record<Role, AppliedVpn>
-  if (roles.includes('http')) assertIndependentPools(staged.browser, staged.http)
-  // Validate both input files before any write. Provider mode does not resolve the source endpoint.
-  const output = new Map(
-    roles.map((name) => [name, prepareWireguardConfig(inputs[name], config.vpns[name].provider)] as const),
-  )
-  if ((role === 'validate-disable-http' || role === 'disable-http') && config.vpns.http.enabled)
-    throw new Error('Disable the HTTP VPN before releasing its pool')
+  if (roles.length === 2) assertIndependentPools(staged.get('browser')!, staged.get('http')!)
   const directoryPath = root + '/browser-config'
   await mkdir(directoryPath, { recursive: true })
   // flock on the inherited descriptor shares the parent's open file description.
@@ -196,56 +241,48 @@ export async function prepareVpns(
       if (remaining <= 0) throw new Error('Timed out waiting for another VPN setup')
       await delay(Math.min(config.setup.lockPollIntervalMs, remaining))
     }
-    if (claim) await reserveDeploymentState(root, claim)
-    if (role === 'validate-disable-http') return
-    if (role === 'disable-http') {
-      // The host coordinator has stopped http-vpn. Remove readiness before releasing its reservation.
-      await rm(root + '/http-health/healthy-since', { force: true })
-      await rm(root + '/http-config/ready', { force: true })
-      await writeFile(root + '/http-status/disabled', 'disabled\n', { mode: 0o644 })
-      await rm(root + '/http-status/applied.json', { force: true })
-      await rm(root + '/http-config/staged.json', { force: true })
-      await rm(root + '/http-config/current', { force: true })
-      await pruneRevisions(root + '/http-config')
+    if (claim) await reserveDeploymentState(root, claim, role === 'validate-both')
+    if (disable) {
+      if (!role.startsWith('validate')) await releasePool(root, disable)
       return
     }
-    const affected = role === 'validate' || role === 'offline-both' ? roles : [role]
-    for (const name of affected) {
-      if (role !== 'offline-both') {
+    const controlDirectory = root + '/browser-control'
+    let controlKey = staged.has('browser') ? await readControlKey(controlDirectory) : undefined
+    // A coordinated swap replaces both reservations. Single-role changes must honor the peer's current pool.
+    if (!pair) {
+      for (const [name, proposed] of staged) {
         const other = name === 'browser' ? 'http' : 'browser'
+        // Full apply releases the disabled peer first. Staging still checks both retained files.
+        if (role === 'validate' && !config.vpns[other].enabled) continue
         for (const path of ['/' + other + '-status/applied.json', '/' + other + '-config/staged.json']) {
           const existing = await readApplied(root + path)
-          if (existing) assertIndependentPools(staged[name], existing)
+          if (existing) assertIndependentPools(proposed, existing)
         }
       }
     }
-    if (role === 'validate') return
-    if (affected.includes('http')) {
+    if (role.startsWith('validate')) return
+    if (staged.has('http')) {
       const healthDirectory = root + '/http-health'
       await mkdir(healthDirectory, { recursive: true, mode: 0o700 })
       if (process.getuid?.() === 0) await chown(healthDirectory, 1000, 1000)
       await chmod(healthDirectory, 0o700)
     }
-    const controlDirectory = root + '/browser-control'
-    await mkdir(controlDirectory, { recursive: true, mode: 0o700 })
-    await chmod(controlDirectory, 0o700)
-    let controlKey: string
-    try {
-      controlKey = (await readFile(controlDirectory + '/key', 'utf8')).trim()
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      controlKey = randomBytes(32).toString('hex')
-      await writeFile(controlDirectory + '/key', controlKey, { mode: 0o600, flag: 'wx' })
+    if (staged.has('browser')) {
+      await mkdir(controlDirectory, { recursive: true, mode: 0o700 })
+      await chmod(controlDirectory, 0o700)
+      if (controlKey === undefined) {
+        controlKey = randomBytes(32).toString('hex')
+        await writeFile(controlDirectory + '/key', controlKey, { mode: 0o600, flag: 'wx' })
+      }
+      if (process.getuid?.() === 0) {
+        await chown(controlDirectory, 1000, 1000)
+        await chown(controlDirectory + '/key', 1000, 1000)
+      }
+      await chmod(controlDirectory + '/key', 0o600)
     }
-    if (!/^[a-f0-9]{64}$/.test(controlKey)) throw new Error('Invalid browser control credential')
-    if (process.getuid?.() === 0) {
-      await chown(controlDirectory, 1000, 1000)
-      await chown(controlDirectory + '/key', 1000, 1000)
-    }
-    await chmod(controlDirectory + '/key', 0o600)
     // An interrupted setup must never start a partly applied pair of pools.
-    for (const name of affected) await rm(root + '/' + name + '-config/ready', { force: true })
-    for (const name of affected) {
+    for (const name of roles) await rm(root + '/' + name + '-config/ready', { force: true })
+    for (const name of roles) {
       const directory = root + '/' + name + '-config'
       await mkdir(directory, { recursive: true, mode: 0o700 })
       const revision = 'revisions/' + randomUUID()
@@ -253,7 +290,7 @@ export async function prepareVpns(
       const files = {
         'wg0.conf': output.get(name)!,
         'settings.env': quotedSettings(vpnSettings(config.vpns[name], name)),
-        'staged.json': JSON.stringify(staged[name]),
+        'staged.json': JSON.stringify(staged.get(name)),
         ...(name === 'http' ? { 'health.sh': HTTP_HEALTH_WRAPPER } : {}),
         'control-auth.toml':
           name === 'browser'
@@ -279,7 +316,7 @@ export async function prepareVpns(
       await rename(directory + '/current.next', directory + '/current')
       await pruneRevisions(directory, revision)
     }
-    for (const name of affected) await writeFile(root + '/' + name + '-config/ready', 'validated\n', { mode: 0o600 })
+    for (const name of roles) await writeFile(root + '/' + name + '-config/ready', 'validated\n', { mode: 0o600 })
   } finally {
     await lock.close()
   }
@@ -287,16 +324,13 @@ export async function prepareVpns(
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const role = process.argv[2]
-    if (!['browser', 'http', 'offline-both', 'validate', 'validate-disable-http', 'disable-http'].includes(role))
-      throw new Error(
-        'Use browser, http, validate, validate-disable-http, disable-http (after stopping HTTP), or offline-both (after stopping both VPNs)',
-      )
+    const role = actions.find((action) => action === process.argv[2])
+    if (!role) throw new Error('Unknown VPN setup action')
     const claim = await readDeploymentClaim(
       process.env.CHROMLER_DEPLOYMENT_DIR ?? '',
       process.env.CHROMLER_ADOPT_LEGACY === '1',
     )
-    await prepareVpns(await loadRuntimeConfig(), role as SetupAction, '', claim)
+    await prepareVpns(await loadRuntimeConfig(), role, '', claim)
     console.log('VPN settings validated/prepared; original files preserved and credentials not logged.')
   } catch (error) {
     console.error(

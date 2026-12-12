@@ -39,7 +39,7 @@ export type RuntimeConfig = {
   version: 1
   setup: typeof setupDefaults
   httpStatus: typeof httpStatusDefaults
-  vpns: { browser: VpnConfig; http: VpnConfig & { enabled: boolean } }
+  vpns: Record<'browser' | 'http', VpnConfig & { enabled: boolean }>
   chromler: typeof requestDefaults & {
     browser: typeof browserTimingDefaults & {
       headless: boolean

@@ -84,6 +84,7 @@ await test('JSONC accepts comments/trailing commas; all defaults match the refer
   const defaults = parseRuntimeConfig(JSON.stringify(minimal))
   assert.deepEqual(config, defaults)
   assert.equal(config.debug.enabled, false)
+  assert.equal(config.vpns.browser.enabled, true)
   assert.equal(config.vpns.http.enabled, false)
   assert.deepEqual(JSON.parse(await readFile('config.schema.json', 'utf8')), configurationSchema)
 })

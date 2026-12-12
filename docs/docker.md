@@ -4,8 +4,9 @@ All project development and tests run inside Docker. Node 26 LTS, TypeScript 7, 
 and production dependencies are installed in the relevant image stages. The runtime runs compiled
 JavaScript as the unprivileged `node` user and invokes operator commands directly with Node.
 
-The default stack has vpn-config (one-shot JSONC/secret validation), vpn (Gluetun), and worker.
-The optional http profile adds independent http-vpn-config and http-vpn. The host Rust CLI provides
+The default stack has browser-vpn-config (one-shot JSONC/secret validation), vpn (Gluetun), and worker.
+The optional http profile adds independent http-vpn-config and http-vpn. The offline vpn-config service
+validates both inputs and supports updates from older launchers. The host Rust CLI provides
 the terminal dashboard and deployment commands. The chromler container service supports one-shot CLI use.
 
 For an installed application, use the [guided installer and management commands](deployment.md).
@@ -39,9 +40,16 @@ For unclaimed legacy volumes, verify the original deployment and run `chromler v
 ```bash
 docker build --tag chromler:local .
 # Set CHROMLER_IMAGE=chromler:local in .env.
-docker compose run --rm --no-deps vpn-config validate
-docker compose up -d --wait
+docker compose run --rm --no-deps browser-vpn-config validate-browser
+docker compose up -d --wait worker
 ```
+
+These commands select the browser group. For HTTP alone, set `vpns.browser.enabled` to false
+and `vpns.http.enabled` to true. Use `docker compose --profile http run --rm --no-deps http-vpn-config validate-http`
+then `docker compose --profile http up -d --wait http-vpn`. Verify with `chromler check http`.
+To run both, enable both in JSONC, validate with `docker compose --profile http run --rm --no-deps vpn-config validate`
+and use `docker compose --profile http up -d --wait worker http-vpn`.
+Direct Compose commands select services explicitly. Use the CLI to release a disabled pool or swap pools.
 
 Use the worker coordinator to verify browser VPN health and its exit before making an authorized
 external CLI request.

@@ -90,8 +90,13 @@
             "properties": {
                 "browser": {
                     "type": "object",
-                    "description": "Browser VPN settings. Required object with explicit provider and countries; other omitted settings use child defaults. Regenerate this VPN setup and recreate its VPN after edits. Browser VPN replacement also requires worker reattachment.",
+                    "description": "Browser VPN and worker settings. Provide a provider and countries even when disabled. Apply the browser group after edits.",
                     "properties": {
+                        "enabled": {
+                            "type": "boolean",
+                            "default": true,
+                            "description": "Start the browser VPN and worker together. Default true. Set false and enable the HTTP VPN for a standalone HTTP proxy without Chromium."
+                        },
                         "provider": {
                             "type": "string",
                             "enum": [

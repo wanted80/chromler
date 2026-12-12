@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import { parseRuntimeConfig } from '../runtime-config.ts'
+import { installationConfig } from '../install-config.ts'
 import {
   assertIndependentPools,
   prepareVpns,
@@ -85,6 +86,96 @@ await test('actual identities enforce independent pools, including WireGuard cla
     wireguardIdentity(source(1).replace(Buffer.alloc(32, 1).toString('base64'), key.toString('base64'))),
   )
 })
+await test('swap preflight checks retained control credentials without creating or replacing them', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'swap-preflight-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const settings = config()
+  const key = join(root, 'browser-control/key')
+  await mkdir(join(root, 'run/secrets'), { recursive: true })
+  for (const role of ['browser', 'http']) await writeFile(join(root, 'run/secrets', role + '.conf'), source(1))
+
+  await prepareVpns(settings, 'validate-both', root)
+  await assert.rejects(readFile(key), { code: 'ENOENT' })
+  await prepareVpns(settings, 'offline-both', root)
+  const original = await readFile(key, 'utf8')
+  await prepareVpns(settings, 'validate-both', root)
+  assert.ok((await readFile(key, 'utf8')) === original)
+  for (const invalid of ['', 'invalid']) {
+    await writeFile(key, invalid)
+    for (const action of ['validate-both', 'offline-both'] as const)
+      await assert.rejects(prepareVpns(settings, action, root), /Invalid browser control credential/)
+    assert.ok((await readFile(key, 'utf8')) === invalid)
+    for (const role of ['browser', 'http'])
+      assert.equal(await readFile(join(root, role + '-config/ready'), 'utf8'), 'validated\n')
+  }
+})
+
+await test('the installer accepts a shared WireGuard file only for independent pools', () => {
+  const args = ['airvpn', 'Spain', 'true', 'airvpn', 'Sweden']
+  const settings = parseRuntimeConfig(installationConfig(args, source(1)))
+  assert.ok(settings.vpns.browser.enabled && settings.vpns.http.enabled)
+  args[4] = 'Spain'
+  assert.throws(() => installationConfig(args, source(1)), /non-overlapping/)
+  assert.doesNotThrow(() => installationConfig(args, source(1), source(2)))
+})
+
+await test('HTTP-only install, validation and staging need no browser source or control credential', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'http-only-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const args = ['airvpn', 'Netherlands', 'true', 'airvpn', 'Sweden']
+  const settings = parseRuntimeConfig(installationConfig(args, null, source(1)))
+  assert.equal(settings.vpns.browser.enabled, false)
+  assert.equal(settings.vpns.http.enabled, true)
+  assert.throws(() => installationConfig(args, null), /Missing HTTP/)
+  await mkdir(join(root, 'run/secrets'), { recursive: true })
+  await writeFile(join(root, 'run/secrets/http.conf'), source(1))
+  await prepareVpns(settings, 'validate', root)
+  await prepareVpns(settings, 'http', root)
+  await assert.rejects(readFile(join(root, 'browser-control/key')), { code: 'ENOENT' })
+  await assert.rejects(readFile(join(root, 'browser-config/ready')), { code: 'ENOENT' })
+  await assert.rejects(prepareVpns(settings, 'browser', root), /browser.enabled/)
+  await assert.rejects(prepareVpns(settings, 'validate-both', root), /browser.enabled/)
+  await mkdir(join(root, 'browser-control'))
+  await writeFile(join(root, 'browser-control/key'), 'invalid')
+  settings.vpns.browser.enabled = true
+  await prepareVpns(settings, 'validate-http', root)
+  await prepareVpns(settings, 'http', root)
+  assert.equal(await readFile(join(root, 'http-config/ready'), 'utf8'), 'validated\n')
+  assert.equal(await readFile(join(root, 'browser-control/key'), 'utf8'), 'invalid')
+  await assert.rejects(prepareVpns(settings, 'validate', root), { code: 'ENOENT' })
+})
+
+await test('single-role setup preserves peer reservations and allows a switch after the peer stops', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'role-switch-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  for (const dir of ['run/secrets', 'browser-status', 'http-status']) await mkdir(join(root, dir), { recursive: true })
+  const settings = config()
+  await writeFile(join(root, 'run/secrets/browser.conf'), source(1))
+  await prepareVpns(settings, 'validate-browser', root)
+  await prepareVpns(settings, 'browser', root)
+  const control = await readFile(join(root, 'browser-control/key'), 'utf8')
+  const applied = await readFile(join(root, 'browser-config/staged.json'), 'utf8')
+  await writeFile(join(root, 'browser-status/applied.json'), applied)
+  await rm(join(root, 'run/secrets/browser.conf'))
+  await writeFile(join(root, 'run/secrets/http.conf'), source(1))
+  await prepareVpns(settings, 'http', root)
+  const http = await readFile(join(root, 'http-config/staged.json'), 'utf8')
+  assert.equal(await readFile(join(root, 'browser-config/staged.json'), 'utf8'), applied)
+  settings.vpns.browser.enabled = false
+  settings.vpns.http.countries = settings.vpns.browser.countries
+  await assert.rejects(prepareVpns(settings, 'validate-http', root), /non-overlapping/)
+  await assert.rejects(prepareVpns(settings, 'http', root), /non-overlapping/)
+  await prepareVpns(settings, 'validate-disable-browser', root)
+  assert.equal(await readFile(join(root, 'browser-status/applied.json'), 'utf8'), applied)
+  await prepareVpns(settings, 'disable-browser', root)
+  await assert.rejects(readFile(join(root, 'browser-config/ready')), { code: 'ENOENT' })
+  assert.equal((await readdir(join(root, 'browser-config/revisions'))).length, 0)
+  assert.ok((await readFile(join(root, 'browser-control/key'), 'utf8')) === control)
+  assert.equal(await readFile(join(root, 'http-config/staged.json'), 'utf8'), http)
+  assert.equal(await readFile(join(root, 'http-config/ready'), 'utf8'), 'validated\n')
+  await prepareVpns(settings, 'http', root)
+})
+
 await test('renamed duplicate files, applied settings and unsafe one-sided country swaps', async () => {
   const root = await mkdtemp(join(tmpdir(), 'vpn-setup-'))
   try {
@@ -115,9 +206,15 @@ await test('renamed duplicate files, applied settings and unsafe one-sided count
     settings.vpns.browser.countries = ['Sweden']
     settings.vpns.http.countries = ['Netherlands']
     await assert.rejects(prepareVpns(settings, 'browser', root), /non-overlapping/)
+    await prepareVpns(settings, 'validate-both', root)
+    assert.equal(await readFile(join(root, 'http-config/staged.json'), 'utf8'), staged)
+    assert.equal(await readFile(join(root, 'http-status/applied.json'), 'utf8'), staged)
     await prepareVpns(settings, 'offline-both', root)
     settings.vpns.http.countries = ['Sweden']
+    await assert.rejects(prepareVpns(settings, 'validate-both', root), /non-overlapping/)
     await assert.rejects(prepareVpns(settings, 'offline-both', root), /non-overlapping/)
+    await writeFile(join(root, 'run/secrets/http.conf'), 'invalid')
+    await assert.rejects(prepareVpns(settings, 'validate-both', root))
     await writeFile(join(root, 'run/secrets/http.conf'), source(2))
     await prepareVpns(settings, 'offline-both', root)
     assert.equal((await readFile(join(root, 'http-config/settings.env'), 'utf8')).includes("HTTPPROXY_LOG='off'"), true)

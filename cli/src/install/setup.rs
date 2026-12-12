@@ -23,17 +23,54 @@ const PROVIDERS: &[&str] = &[
 pub(super) struct Credentials {
     provider: String,
     country: String,
-    browser: PathBuf,
+    browser: Option<PathBuf>,
     http_provider: String,
     http_country: String,
-    pub(super) http: Option<PathBuf>,
+    http: Option<PathBuf>,
+}
+
+impl Credentials {
+    pub(super) fn separate_http(&self) -> Option<&Path> {
+        self.http
+            .as_deref()
+            .filter(|path| Some(*path) != self.browser.as_deref())
+    }
 }
 
 pub(super) fn credentials(options: &InstallOptions) -> Result<Credentials> {
+    let interactive = !options.non_interactive && io::stdin().is_terminal();
+    if options.http_only {
+        let provider = ask(
+            interactive,
+            "HTTP VPN provider",
+            options.http_provider.as_deref(),
+            "airvpn",
+        )?;
+        verify_provider(&provider)?;
+        let country = ask(
+            interactive,
+            "HTTP VPN country",
+            options.http_country.as_deref(),
+            "Sweden",
+        )?;
+        let http = match &options.http_wireguard {
+            Some(path) => path.clone(),
+            None if interactive => expand_home(&ask(true, "HTTP WireGuard file", None, "")?)?,
+            None => return Err(Error::input("--http-only requires --http-wireguard FILE.")),
+        };
+        check_credential(&http)?;
+        return Ok(Credentials {
+            provider: provider.clone(),
+            country: "Netherlands".to_owned(),
+            browser: None,
+            http_provider: provider,
+            http_country: country,
+            http: Some(http),
+        });
+    }
     if options.non_interactive && options.wireguard.is_none() {
         return Err(Error::input("--non-interactive requires --wireguard FILE."));
     }
-    let interactive = !options.non_interactive && io::stdin().is_terminal();
     if !interactive && options.wireguard.is_none() {
         return Err(Error::input(
             "Supply --wireguard FILE or run install in a terminal.",
@@ -77,7 +114,7 @@ pub(super) fn credentials(options: &InstallOptions) -> Result<Credentials> {
             http_provider: provider.clone(),
             provider,
             country,
-            browser,
+            browser: Some(browser),
             http_country: "Sweden".to_owned(),
             http: None,
         });
@@ -109,7 +146,7 @@ pub(super) fn credentials(options: &InstallOptions) -> Result<Credentials> {
     Ok(Credentials {
         provider,
         country,
-        browser,
+        browser: Some(browser),
         http_provider,
         http_country,
         http: Some(http),
@@ -182,8 +219,10 @@ pub(super) fn write_configuration(
 ) -> Result<()> {
     let secrets = payload.join("secrets");
     fs::create_dir(&secrets).map_err(|error| Error::io("Create credentials directory", error))?;
-    files::copy(&credentials.browser, &secrets.join("wireguard.conf"), 0o600)?;
-    if let Some(http) = &credentials.http {
+    if let Some(browser) = &credentials.browser {
+        files::copy(browser, &secrets.join("wireguard.conf"), 0o600)?;
+    }
+    if let Some(http) = credentials.separate_http() {
         files::copy(http, &secrets.join("http-wireguard.conf"), 0o600)?;
     }
     let mut command = docker::offline_node(image, true);
@@ -204,8 +243,8 @@ try {
         "args": [credentials.provider.as_str(), credentials.country.as_str(),
                 if credentials.http.is_some() { "true" } else { "false" },
                 credentials.http_provider.as_str(), credentials.http_country.as_str()],
-        "browser": read(&secrets.join("wireguard.conf"), "Read staged credential")?,
-        "http": credentials.http.as_ref().map(|_| read(&secrets.join("http-wireguard.conf"), "Read staged credential")).transpose()?,
+        "browser": credentials.browser.as_ref().map(|_| read(&secrets.join("wireguard.conf"), "Read staged credential")).transpose()?,
+        "http": credentials.separate_http().map(|_| read(&secrets.join("http-wireguard.conf"), "Read staged credential")).transpose()?,
     });
     let config = docker::exchange(
         command,

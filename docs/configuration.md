@@ -38,6 +38,9 @@ Run `chromler validate` before applying changes. For changes across several grou
 
 ## VPN pools and isolation
 
+`vpns.browser.enabled` defaults to true and `vpns.http.enabled` defaults to false. Enable either
+or both in the same file. See [deployment modes and shared credentials](deployment.md#choose-which-vpns-run).
+
 Provider WireGuard files are runtime mounts. Setup derives identity from the actual WireGuard key; renaming a
 file does not create another identity. Shared identities within the same provider require disjoint explicit country pools,
 including staged and currently applied pools. Distinct device identities can overlap within the

@@ -45,11 +45,11 @@ that ownership volume. Keep the saved Compose project name. If the state volume 
 deployment record, update it from the physical destination directory before running setup.
 
 ```sh
-docker compose run --rm --no-deps -T --entrypoint node vpn-config --input-type=module -e '
+docker compose run --rm --no-deps -T --entrypoint node vpn-release --input-type=module -e '
   import { writeAtomic } from "/app/build/atomic-state.js";
   await writeAtomic("/app/state/.deployment-owner.json", process.env.CHROMLER_DEPLOYMENT_DIR);
 '
 ```
 
-Create a stopped `vpn-config` container in that directory, then run `chromler validate` to register
+Create a stopped `vpn-release` container in that directory, then run `chromler validate` to register
 the new location with the host CLI.

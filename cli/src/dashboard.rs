@@ -102,7 +102,7 @@ pub(crate) fn print_status(deployment: &Deployment) -> Result<()> {
         .trim()
         .is_empty()
     {
-        println!("Worker stopped. Run chromler start to see VPN details.");
+        println!("Worker stopped. Use chromler check http to verify a running HTTP VPN.");
         return Ok(());
     }
     let data = snapshot(deployment, View::Overview)?;
