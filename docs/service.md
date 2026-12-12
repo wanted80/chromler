@@ -57,16 +57,26 @@ deployment. Existing clients can keep sending this field and allow enough HTTP t
 crawl deadline. No hostname or HTTP status is hardcoded as a rotation trigger. Without this optional
 list, ordinary HTTP errors retain their existing classification and retry rules; 406 returns
 `UPSTREAM_HTTP_ERROR` without rotation. Built-in 403/429 handling and detected browser challenges end
-the current crawl. A challenge never starts recovery.
+the current crawl. A challenge never starts recovery. A challenge with HTTP 429 retains the
+longer of the configured rate-limit cooldown and the server delay. If a denial body stalls,
+the worker keeps the received status, including during a later navigation initiated by the page.
+It never starts recovery from an incomplete response. For chunked or compressed documents,
+Chromium verifies completion using a temporary file in the container's private `/tmp` volume.
+Chromler removes the file after capture and supplies the verified bytes locally to the page.
+A truncated transfer returns `CONTENT_MISMATCH` and preserves any server cooldown.
 
-A saved rejection prevents a crawl from using that exit for the same origin. A later request
+A rejection stays associated with the exit verified for that attempt, even if a concurrent
+check observes a different exit during cleanup. A later request
 can authorize response-triggered recovery only through a matching response on that request.
 Chromler saves a redirect's `Retry-After` before following it and retains the source cooldown
-if the destination falls outside the request's allowed origins.
+if the destination falls outside the request's allowed origins. Successful HTML, image and
+embedded responses also set a cooldown when they include a positive `Retry-After`. The current
+response remains usable.
 
 Origins outside the navigation allowlist are rejected before contact. Normal embedded resources use
-the browser VPN and retain existing per-origin cooldown handling. A failed script, API request,
-iframe or image does not discard an otherwise successful main document. Resource failures do not
+the browser VPN and respect both site cooldowns and saved rejections for the current exit.
+A failed script, API request, iframe or image does not discard an otherwise successful main
+document. Resource failures do not
 rotate the tunnel or retry that resource during the crawl.
 Rendered documents cannot open additional browser windows.
 

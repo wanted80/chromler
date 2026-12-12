@@ -3,9 +3,10 @@ import type { CDPSession, Page, Protocol } from 'puppeteer'
 
 import { CrawlContentError, validatePageContent } from './content-validation.ts'
 import type { CrawlProgress } from './crawl-failure.ts'
+import { documentTransfers, MAX_IMAGE_BYTES } from './document-transfer.ts'
 import { CrawlHttpError, parseRetryAfter } from './navigation.ts'
 
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+export { MAX_IMAGE_BYTES }
 
 export type ImageResponse = {
   content: string
@@ -20,15 +21,10 @@ async function readBody(
   client: CDPSession,
   requestId: string,
   url: string,
-  headers: Record<string, string>,
+  expectedSize: number,
   retryAfterMs: number | null,
 ): Promise<Buffer> {
-  const expectedSize =
-    (!headers['content-encoding'] || headers['content-encoding'] === 'identity') &&
-    /^\d+$/.test(headers['content-length'] ?? '')
-      ? Number(headers['content-length'])
-      : null
-  if (expectedSize !== null && expectedSize > MAX_IMAGE_BYTES)
+  if (expectedSize > MAX_IMAGE_BYTES)
     throw new CrawlContentError('CONTENT_TOO_LARGE', url, 'Response exceeds 5 MiB', retryAfterMs)
   const { stream } = await client.send('Fetch.takeResponseBodyAsStream', { requestId })
   try {
@@ -42,7 +38,7 @@ async function readBody(
         throw new CrawlContentError('CONTENT_TOO_LARGE', url, 'Response exceeds 5 MiB', retryAfterMs)
       chunks.push(bytes)
       if (chunk.eof) {
-        if (expectedSize !== null && size !== expectedSize)
+        if (size !== expectedSize)
           throw new CrawlContentError('CONTENT_MISMATCH', url, 'The response is incomplete', retryAfterMs)
         return Buffer.concat(chunks, size)
       }
@@ -62,12 +58,23 @@ export async function captureImageResponse(
   onResourceError: (error: CrawlHttpError | CrawlContentError) => Promise<void>,
   progress: CrawlProgress,
   setPhase: (phase: string) => void,
+  timeoutMs: number,
   onRetryAfter?: (source: string, destination: string | null, delayMs: number, mainDocument: boolean) => Promise<void>,
 ) {
   const client = await page.createCDPSession()
   const { frameTree } = await client.send('Page.getFrameTree')
   // Only a committed loader can identify which main response owns the rendered DOM.
   const documents = new Map<string, Protocol.Network.Response>()
+  const closing = new AbortController()
+  const transfers = documentTransfers(page, client, closing.signal, timeoutMs)
+  let mainRequest: string | undefined
+  let pendingDenial: CrawlHttpError | undefined
+  client.on('Network.requestWillBeSent', (event) => {
+    if (event.type !== 'Document' || event.frameId !== frameTree.frame.id) return
+    if (!event.redirectResponse) transfers.started()
+    mainRequest = event.requestId
+    pendingDenial = undefined
+  })
   client.on('Network.responseReceived', (event) => {
     if (event.type === 'Document' && event.frameId === frameTree.frame.id) documents.set(event.loaderId, event.response)
   })
@@ -75,21 +82,35 @@ export async function captureImageResponse(
   let image: ImageResponse | undefined
   let failure: unknown
   let detected = false
-  const closing = new AbortController()
   const pending = new Set<Promise<void>>()
-  client.on('Fetch.requestPaused', (event) => {
+  client.on('Fetch.requestPaused', (paused) => {
     const processResponse = async () => {
+      const mainDocument = paused.resourceType === 'Document' && paused.frameId === frameTree.frame.id
+      if (mainDocument && paused.responseErrorReason && transfers.pending()) {
+        // Propagating a resumable error can make Chromium retry outside the worker's budget.
+        await client.send('Fetch.failRequest', { requestId: paused.requestId, errorReason: 'Aborted' })
+        return
+      }
+      const local = mainDocument && !paused.responseErrorReason ? transfers.take(paused) : undefined
+      const event = local ? { ...local.event, requestId: paused.requestId, networkId: paused.networkId } : paused
       const headers = Object.fromEntries(
         (event.responseHeaders ?? []).map(({ name, value }) => [name.toLowerCase(), value]),
       )
       const contentType = headers['content-type']?.split(';', 1)[0].trim().toLowerCase() ?? ''
       const status = event.responseStatusCode ?? 0
-      const mainDocument = event.resourceType === 'Document' && event.frameId === frameTree.frame.id
       if (mainDocument && status) {
         progress.upstreamStatus = status
         progress.upstreamStatusText = event.responseStatusText ?? ''
       }
       const retryAfterMs = parseRetryAfter(headers['retry-after'])
+      const response = {
+        status: () => status,
+        statusText: () => event.responseStatusText ?? '',
+        headers: () => headers,
+        url: () => event.request.url,
+      }
+      if (mainDocument && status >= 400 && (!event.networkId || event.networkId === mainRequest))
+        pendingDenial = new CrawlHttpError(response, true)
       // Puppeteer's response event can arrive after page scripts have started another request.
       // Keep the response paused here until its policy has been checked.
       let refusal: CrawlHttpError | CrawlContentError | undefined
@@ -99,14 +120,10 @@ export async function captureImageResponse(
           event.request.url,
           'The site returned a browser challenge; stop requests and review access',
           retryAfterMs,
+          status,
         )
       } else if (status === 403 || status === 429 || (!mainDocument && status >= 400 && retryAfterMs !== null)) {
-        refusal = new CrawlHttpError({
-          status: () => status,
-          statusText: () => event.responseStatusText ?? '',
-          headers: () => headers,
-          url: () => event.request.url,
-        })
+        refusal = new CrawlHttpError(response)
       }
       if (refusal) {
         if (mainDocument) throw refusal
@@ -115,9 +132,8 @@ export async function captureImageResponse(
         await client.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'BlockedByClient' })
         return
       }
-      if (mainDocument && status >= 400 && retryAfterMs)
-        await onRetryAfter?.(event.request.url, null, retryAfterMs, true)
       const redirect = [301, 302, 303, 307, 308].includes(status) && !!headers.location
+      if (!local && !redirect && retryAfterMs) await onRetryAfter?.(event.request.url, null, retryAfterMs, mainDocument)
       if (redirect && retryAfterMs) {
         const destination = URL.parse(headers.location, event.request.url)?.href ?? null
         await onRetryAfter?.(event.request.url, destination, retryAfterMs, mainDocument)
@@ -134,12 +150,29 @@ export async function captureImageResponse(
         await client.send('Fetch.continueRequest', { requestId: event.requestId })
         return
       }
-      if (!/^image\/[a-z0-9.+-]+$/.test(contentType)) {
+      const isImage = /^image\/[a-z0-9.+-]+$/.test(contentType)
+      const expectedSize =
+        !headers['transfer-encoding'] &&
+        (!headers['content-encoding'] || headers['content-encoding'] === 'identity') &&
+        /^\d+$/.test(headers['content-length'] ?? '')
+          ? Number(headers['content-length'])
+          : null
+      if (!local && expectedSize === null) {
+        if (isImage) {
+          detected = true
+          setPhase('response-body')
+        }
+        await transfers.receive(event, retryAfterMs)
+        return
+      }
+      const body = () =>
+        local?.bytes ?? readBody(client, event.requestId, event.request.url, expectedSize!, retryAfterMs)
+      if (!isImage) {
         // A document sandbox without allow-popups also covers links, nested frames and user gestures.
         const sandbox =
           'sandbox allow-same-origin allow-forms allow-modals allow-downloads allow-pointer-lock allow-presentation allow-orientation-lock allow-top-navigation'
         // Chromium applies the amended headers only when fulfillment includes the body.
-        const bytes = await readBody(client, event.requestId, event.request.url, headers, retryAfterMs)
+        const bytes = await body()
         await client.send('Fetch.fulfillRequest', {
           requestId: event.requestId,
           responseCode: status,
@@ -168,20 +201,14 @@ export async function captureImageResponse(
         }
         const previousPhase = progress.phase
         setPhase('response-body')
-        const bytes = await readBody(client, event.requestId, event.request.url, headers, retryAfterMs)
+        const bytes = await body()
         const size = bytes.length
         if (progress.phase === 'response-body') setPhase(previousPhase)
         // Inspect textual denial markup even when a server labels it as an image.
         if (contentType === 'image/svg+xml' || /^\s*</.test(bytes.subarray(0, 256).toString('utf8'))) {
           validatePageContent(bytes.toString('utf8'), event.request.url)
         }
-        if (status >= 300)
-          throw new CrawlHttpError({
-            status: () => status,
-            statusText: () => event.responseStatusText ?? '',
-            headers: () => headers,
-            url: () => event.request.url,
-          })
+        if (status >= 300) throw new CrawlHttpError(response)
         if (!size) throw new CrawlContentError('CONTENT_MISMATCH', event.request.url, 'The image response is empty')
         image = {
           content: bytes.toString('base64'),
@@ -214,7 +241,10 @@ export async function captureImageResponse(
   })
   await client.send('Fetch.enable', { patterns: [{ requestStage: 'Response' }] })
   return {
+    respond: transfers.respond,
+    transfer: transfers.pending,
     document: async () => {
+      await transfers.pending()
       const {
         frameTree: { frame },
       } = await client.send('Page.getFrameTree')
@@ -223,6 +253,7 @@ export async function captureImageResponse(
       return { loader: frame.loaderId, url: frame.url + (frame.urlFragment ?? ''), response }
     },
     detected: () => detected,
+    pendingDenial: () => pendingDenial,
     result: () => {
       if (failure) throw failure
       return image

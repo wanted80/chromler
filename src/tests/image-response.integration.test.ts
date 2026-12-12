@@ -72,6 +72,10 @@ await test(
           .end(png)
       } else if (request.url === '/compressed.svg') {
         response.writeHead(200, { 'Content-Type': 'image/svg+xml', 'Content-Encoding': 'gzip' }).end(gzipSync(svg))
+      } else if (request.url === '/chunked.png') {
+        response.writeHead(200, { 'Content-Type': 'image/png', 'Transfer-Encoding': 'chunked' })
+        response.write(png.subarray(0, 10))
+        response.end(png.subarray(10))
       } else if (request.url === '/utf16.svg') {
         response.writeHead(200, { 'Content-Type': 'image/svg+xml; charset=utf-16' }).end(utf16)
       } else if (request.url === '/cached.svg') {
@@ -84,7 +88,9 @@ await test(
     })
     const session = await createChromlerSession({ fingerprintProfileId: 'native', retries: 0, networkIdleTimeoutMs: 1 })
     try {
-      const html = await session.crawl(site.origin + '/page')
+      const html = await session.crawl(site.origin + '/page#fragment')
+      assert.equal(html.finalUrl, site.origin + '/page#fragment')
+      assert.equal(paths.filter((path) => path === '/page').length, 1)
       assert.match(html.content, /<main>Rendered<\/main>/)
       assert.equal(html.encoding, undefined)
       assert.equal(paths.includes('/embedded.png'), false)
@@ -93,6 +99,7 @@ await test(
         ['/redirect', svg, 'image/svg+xml'],
         ['/attachment.png', png, 'image/png'],
         ['/compressed.svg', svg, 'image/svg+xml'],
+        ['/chunked.png', png, 'image/png'],
         ['/utf16.svg', utf16, 'image/svg+xml'],
         ['/cached.svg', svg, 'image/svg+xml'],
         ['/cached.svg', svg, 'image/svg+xml'],
@@ -106,6 +113,8 @@ await test(
       assert.equal(imageCookie, 'fixture=ready')
       assert.equal(paths.filter((path) => path === '/without-extension').length, 1)
       assert.equal(paths.filter((path) => path === '/attachment.png').length, 1)
+      assert.equal(paths.filter((path) => path === '/compressed.svg').length, 1)
+      assert.equal(paths.filter((path) => path === '/chunked.png').length, 1)
       assert.equal(paths.includes('/svg-script'), false)
       assert.equal(paths.includes('/svg-image'), false)
       await assert.rejects(

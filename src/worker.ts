@@ -25,7 +25,7 @@ import {
 import { VpnRecovery, createTunnelControl, createTunnelStatus } from './vpn-recovery.ts'
 import { canRetry } from './navigation.ts'
 import { abortable, deadlineError } from './deadline.ts'
-import { SitePolicy, WorkerError } from './worker-policy.ts'
+import { responseDelay, SitePolicy, WorkerError } from './worker-policy.ts'
 
 import { BrowserUpdates } from './browser-updates.ts'
 import { checkBrowserCompatibility } from './browser-compatibility.ts'
@@ -126,7 +126,12 @@ function serializeError(
   if (error instanceof CrawlContentError)
     return {
       status: 422,
-      error: { ...details, code: error.code, message: error.message, retryAfterMs: error.retryAfterMs },
+      error: {
+        ...details,
+        code: error.code,
+        message: error.message,
+        retryAfterMs: responseDelay(error, rateLimitCooldownMs),
+      },
     }
   if (error instanceof CrawlHttpError)
     return {
@@ -142,8 +147,7 @@ function serializeError(
         message: publicErrorMessage(error.message),
         upstreamStatus: error.status,
         upstreamStatusText: publicErrorMessage(error.statusText),
-        retryAfterMs:
-          error.status === 429 ? Math.max(rateLimitCooldownMs, error.retryAfterMs ?? 0) : error.retryAfterMs,
+        retryAfterMs: responseDelay(error, rateLimitCooldownMs),
       },
     }
   const originalError = originalErrorDetails(error)
@@ -610,6 +614,7 @@ export async function createWorker(options: WorkerOptions) {
       } else diagnostics?.finishIdle()
       const rotate =
         caught instanceof CrawlHttpError &&
+        !caught.incomplete &&
         rotation.enabled &&
         entry.job.allowedOrigins.has(new URL(caught.url).origin) &&
         entry.job.extraBlockStatuses.has(caught.status)

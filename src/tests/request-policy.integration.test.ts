@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { getBrowserProfileCountry } from '../browser-profiles/countries.ts'
 import { createWorker } from '../worker.ts'
-import { createWorkerFixtureSession } from './worker-fixture.ts'
+import { createWorkerFixtureSession, waitForFixtureBrowser } from './worker-fixture.ts'
 
 async function site(t: TestContext, handler: RequestListener) {
   const server = createServer((request, response) => {
@@ -107,6 +107,82 @@ await test('a refused redirect preserves Retry-After on its source across restar
   assert.equal(status.sites[other], undefined)
   assert.equal(arrivals, 0)
 })
+
+for (const resource of [false, true]) {
+  for (const wait of [undefined, '5', '120']) {
+    await test(`429 challenge on ${resource ? 'resource' : 'document'} retains the rate limit with Retry-After ${wait ?? 'absent'}`, async (t) => {
+      let requests = 0
+      let after = 0
+      const local = await site(t, (req, res) => {
+        if (req.url === '/after') after++
+        if (req.url === '/page') {
+          res.setHeader('Content-Type', 'text/html')
+          res.end('<main>OK</main><script>fetch("/limited").catch(()=>{}).finally(()=>fetch("/after"))</script>')
+        } else if (req.url === '/limited') {
+          requests++
+          if (wait) res.setHeader('Retry-After', wait)
+          res.writeHead(429, { 'cf-mitigated': 'challenge' }).end()
+        } else res.writeHead(204).end()
+      })
+      const origin = 'https://limited.test'
+      const origins = new Map([[origin, local]])
+      const path = await stateFile(t)
+      const first = await workerFixture(t, origins, path)
+      await waitForFixtureBrowser(first.worker)
+      const start = Date.now()
+      const response = await first.request(origin + (resource ? '/page' : '/limited'))
+      const expected = Math.max(60, Number(wait ?? 0))
+      assert.equal(response.status, resource ? 200 : 422)
+      if (!resource) {
+        assert.equal(response.headers.get('retry-after'), String(expected))
+        assert.partialDeepStrictEqual(await response.json(), {
+          error: { code: 'SITE_CHALLENGE', upstreamStatus: 429, retryAfterMs: expected * 1000 },
+        })
+      }
+      assert.equal(requests, 1)
+      assert.equal(after, 0)
+      await first.worker.close()
+      const restarted = await workerFixture(t, origins, path)
+      const status = (await (await restarted.status()).json()) as { sites: Record<string, { retryAt: number }> }
+      assert.ok(status.sites[origin].retryAt >= start + expected * 1000)
+    })
+  }
+}
+
+for (const kind of ['html', 'image', 'resource']) {
+  await test(`successful ${kind} retains Retry-After across restart`, async (t) => {
+    let followups = 0
+    const local = await site(t, (req, res) => {
+      if (req.url === '/after') followups++
+      if (kind === 'resource' && req.url === '/page') {
+        res.setHeader('Content-Type', 'text/html')
+        res.end(
+          '<main>OK</main><script>fetch("/data").then(r=>r.text()).then(s=>{document.querySelector("main").textContent=s;fetch("/after")})</script>',
+        )
+        return
+      }
+      res.setHeader('Retry-After', '60')
+      if (kind === 'image') res.writeHead(200, { 'Content-Type': 'image/png' }).end('fixture')
+      else
+        res.writeHead(200, { 'Content-Type': 'text/html' }).end(kind === 'resource' ? 'loaded' : '<main>loaded</main>')
+    })
+    const origin = 'https://successful.test'
+    const origins = new Map([[origin, local]])
+    const path = await stateFile(t)
+    const first = await workerFixture(t, origins, path)
+    const start = Date.now()
+    const response = await first.request(origin + '/page')
+    assert.equal(response.status, 200)
+    const result = (await response.json()) as { content: string }
+    if (kind === 'image') assert.equal(result.content, Buffer.from('fixture').toString('base64'))
+    else assert.match(result.content, /<main>loaded<\/main>/)
+    assert.equal(followups, 0)
+    await first.worker.close()
+    const restarted = await workerFixture(t, origins, path)
+    const status = (await (await restarted.status()).json()) as { sites: Record<string, { retryAt: number }> }
+    assert.ok(status.sites[origin].retryAt >= start + 60000)
+  })
+}
 
 for (const status of [403, 429, 200, 503]) {
   await test(

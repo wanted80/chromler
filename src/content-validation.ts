@@ -6,6 +6,7 @@ export class CrawlContentError extends Error {
     readonly url: string,
     message: string,
     readonly retryAfterMs: number | null = null,
+    readonly status?: number,
   ) {
     super(message)
     this.name = 'CrawlContentError'
@@ -37,7 +38,7 @@ export function validatePageContent(
   if (expectedSelector) {
     let matched: boolean
     try {
-      matched = $(expectedSelector).length > 0
+      matched = $.root().find(expectedSelector).length > 0
     } catch {
       throw new CrawlContentError('CONTENT_MISMATCH', url, 'The expected content selector is invalid', retryAfterMs)
     }

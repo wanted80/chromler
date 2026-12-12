@@ -20,6 +20,10 @@ export class WorkerError extends Error {
 /** Local provider evidence can lag behind a newly started tunnel. This never authorizes reselection. */
 export class VpnVerificationPending extends WorkerError {}
 
+export function responseDelay(error: CrawlHttpError | CrawlContentError, rateLimitCooldownMs: number): number | null {
+  return error.status === 429 ? Math.max(rateLimitCooldownMs, error.retryAfterMs ?? 0) : error.retryAfterMs
+}
+
 type SiteState = { retryAt: number; nextAt: number; reason: string }
 const EXHAUSTED = 'origin-recovery-exhausted'
 
@@ -119,13 +123,10 @@ export class SitePolicy {
     const state = this.states.get(origin) ?? { retryAt: 0, nextAt: 0, reason: '' }
     state.nextAt = Math.min(now + this.spacingMs, Number.MAX_SAFE_INTEGER)
     if (error instanceof CrawlHttpError || error instanceof CrawlContentError) {
-      const rateLimited = error instanceof CrawlHttpError && error.status === 429
-      const retryAfterMs = rateLimited
-        ? Math.max(this.rateLimitCooldownMs, error.retryAfterMs ?? 0)
-        : error.retryAfterMs
+      const retryAfterMs = responseDelay(error, this.rateLimitCooldownMs)
       if (retryAfterMs) {
         const retryAt = Math.min(now + retryAfterMs, Number.MAX_SAFE_INTEGER)
-        extendCooldown(state, retryAt, rateLimited ? 'rate-limited' : 'server-cooldown', now)
+        extendCooldown(state, retryAt, error.status === 429 ? 'rate-limited' : 'server-cooldown', now)
       }
     }
     this.states.set(origin, state)

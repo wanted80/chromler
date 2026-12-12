@@ -4,16 +4,22 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { gzipSync } from 'node:zlib'
 import { test, type TestContext } from 'node:test'
 import { Browser, Page, TimeoutError } from 'puppeteer'
 import { createWorker, type WorkerOptions } from '../worker.ts'
 import { recoveryDefaults } from '../operational-settings.ts'
 import { getBrowserProfileCountry } from '../browser-profiles/countries.ts'
-import { createWorkerFixtureSession } from './worker-fixture.ts'
+import { createWorkerFixtureSession, waitForFixtureBrowser } from './worker-fixture.ts'
 import { abortable } from '../deadline.ts'
 
 const origin = 'https://rotation.example'
-async function fixture(t: TestContext, handler: RequestListener, options: Partial<WorkerOptions> = {}) {
+async function fixture(
+  t: TestContext,
+  handler: RequestListener,
+  options: Partial<WorkerOptions> = {},
+  networkIdleTimeoutMs = 1,
+) {
   const site = createServer((request, response) => {
     if (request.url === '/favicon.ico') response.writeHead(204).end()
     else handler(request, response)
@@ -51,7 +57,7 @@ async function fixture(t: TestContext, handler: RequestListener, options: Partia
         fingerprintProfile: profile,
         diagnostics,
         timing: options.browser,
-        networkIdleTimeoutMs: 1,
+        networkIdleTimeoutMs,
       })
     },
     ...options,
@@ -395,6 +401,7 @@ await test('the total deadline includes the active navigation after an earlier 5
       browser: { retryDelayMs: 800 },
     },
   )
+  await waitForFixtureBrowser(f.worker)
   const response = await f.request('/form', undefined, [])
   assert.equal(response.status, 504)
   const { error } = (await response.json()) as {
@@ -663,6 +670,161 @@ await test('a permitted redirect waits on its original request and persists Retr
   assert.ok(next - first >= 1000)
 })
 
+for (const [status, configured] of [
+  [401, false],
+  [406, true],
+  [503, true],
+] as const) {
+  await test(
+    `stalled HTTP ${status} stops after the headers without authorizing recovery`,
+    { timeout: 10000 },
+    async (t) => {
+      let requests = 0
+      let changes = 0
+      const f = await fixture(
+        t,
+        (_req, res) => {
+          requests++
+          res.writeHead(status, { 'Content-Type': 'text/html' }).flushHeaders()
+        },
+        {
+          maxNavigationAttempts: 2,
+          navigationTimeoutMs: 1000,
+          stopTunnel: async () => {
+            changes++
+          },
+        },
+      )
+      const response = await f.request('/stalled', undefined, configured ? [status] : [])
+      assert.equal(response.status, 502)
+      assert.partialDeepStrictEqual(await response.json(), {
+        error: { code: configured ? 'SITE_BLOCKED' : 'UPSTREAM_HTTP_ERROR', upstreamStatus: status },
+      })
+      assert.equal(requests, 1)
+      assert.equal(changes, 0)
+    },
+  )
+}
+
+for (const [status, later] of [
+  [401, false],
+  [401, true],
+  [406, true],
+] as const) {
+  await test(
+    `attempt timeout preserves a stalled ${status} on the ${later ? 'later' : 'initial'} document`,
+    { timeout: 10000 },
+    async (t) => {
+      let starts = 0
+      let denials = 0
+      let changes = 0
+      const f = await fixture(
+        t,
+        (req, res) => {
+          res.setHeader('Cache-Control', 'no-store')
+          res.setHeader('Content-Type', 'text/html')
+          if (req.url === '/start') {
+            starts++
+            res.end('<main>Loading</main><script>setTimeout(() => location.replace("/denied"), 75)</script>')
+          } else {
+            denials++
+            res.writeHead(status).flushHeaders()
+          }
+        },
+        {
+          maxNavigationAttempts: 2,
+          navigationTimeoutMs: 1000,
+          processingAllowanceMs: later ? 500 : 1,
+          stopTunnel: async () => {
+            changes++
+          },
+        },
+        500,
+      )
+      const response = await f.request(later ? '/start' : '/denied')
+      assert.equal(response.status, 502)
+      assert.partialDeepStrictEqual(await response.json(), {
+        error: { code: status === 401 ? 'UPSTREAM_HTTP_ERROR' : 'SITE_BLOCKED', upstreamStatus: status },
+      })
+      assert.equal(starts, later ? 1 : 0)
+      assert.equal(denials, 1)
+      assert.equal(changes, 0)
+    },
+  )
+}
+
+await test(
+  'interrupted transfers never publish content or authorize a tunnel change',
+  { timeout: 20000 },
+  async (t) => {
+    const requests: string[] = []
+    let changes = 0
+    const f = await fixture(
+      t,
+      (req, res) => {
+        const path = req.url!
+        requests.push(path)
+        if (path === '/start') {
+          res.setHeader('content-type', 'text/html')
+          res.end('<main>Loading</main><script>setTimeout(() => location.replace("/later"), 50)</script>')
+          return
+        }
+        const bytes = Buffer.from('<main>Fixture</main>')
+        res.setHeader('Content-Type', path.includes('image') ? 'image/png' : 'text/html')
+        if (path.includes('gzip')) res.setHeader('Content-Encoding', 'gzip')
+        if (path === '/later') res.setHeader('Retry-After', '90')
+        res.writeHead(
+          path.includes('success') ? 200 : 406,
+          path.includes('length') ? { 'Content-Length': 10000 } : { 'Transfer-Encoding': 'chunked' },
+        )
+        res.write(path.includes('gzip') ? gzipSync(bytes) : bytes)
+        setTimeout(() => res.destroy(), 50)
+      },
+      {
+        maxNavigationAttempts: 2,
+        stopTunnel: async () => {
+          changes++
+        },
+        reconnect: async () => {
+          changes++
+        },
+      },
+      400,
+    )
+    const paths = ['/success', '/success-image', '/denial', '/image-gzip', '/gzip-length', '/start']
+    for (const path of paths) {
+      const response = await f.request(path)
+      const body = await response.json()
+      assert.equal(response.status, 422, JSON.stringify(body))
+      assert.partialDeepStrictEqual(body, {
+        error: {
+          code: 'CONTENT_MISMATCH',
+          upstreamStatus: path.includes('success') ? 200 : 406,
+          retryAfterMs: path === '/start' ? 90000 : null,
+        },
+      })
+      assert.equal(changes, 0)
+    }
+    assert.deepEqual(requests, [...paths, '/later'])
+    const status = (await (await f.status()).json()) as { sites: Record<string, { retryAt: number }> }
+    assert.ok(status.sites[origin].retryAt > Date.now() + 80000)
+  },
+)
+
+await test('an unconfigured transient response with a stalled body can still retry', async (t) => {
+  let requests = 0
+  const f = await fixture(
+    t,
+    (_req, res) => {
+      if (++requests === 1) res.writeHead(503, { 'Content-Type': 'text/html' }).flushHeaders()
+      else res.end('<main>Ready</main>')
+    },
+    { navigationTimeoutMs: 1000, maxNavigationAttempts: 2 },
+  )
+  assert.equal((await f.request('/transient', undefined, [])).status, 200)
+  assert.equal(requests, 2)
+})
+
 await test('Retry-After on a stalled error document survives the navigation timeout', { timeout: 10000 }, async (t) => {
   let requests = 0
   const f = await fixture(
@@ -673,9 +835,14 @@ await test('Retry-After on a stalled error document survives the navigation time
     },
     { crawlDeadlineMs: 2800, navigationTimeoutMs: 1000 },
   )
+  await waitForFixtureBrowser(f.worker)
   const response = await f.request('/stalled', undefined, [])
-  assert.equal(response.status, 504)
-  const { error } = (await response.json()) as { error: { retryAfterMs: number } }
-  assert.ok(error.retryAfterMs > 50000)
+  // The known HTTP status is authoritative. The server delay exceeds the per-crawl retry limit.
+  assert.equal(response.status, 502)
+  assert.partialDeepStrictEqual(await response.json(), {
+    error: { code: 'UPSTREAM_HTTP_ERROR', upstreamStatus: 503, retryAfterMs: 60000 },
+  })
+  const status = (await (await f.status()).json()) as { sites: Record<string, { retryAt: number }> }
+  assert.ok(status.sites[origin].retryAt > Date.now() + 50000)
   assert.equal(requests, 1)
 })

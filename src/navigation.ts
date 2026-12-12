@@ -13,7 +13,10 @@ export class CrawlHttpError extends Error {
   readonly retryAfterMs: number | null
   readonly statusText: string
 
-  constructor(response: Pick<HTTPResponse, 'status' | 'statusText' | 'headers' | 'url'>) {
+  constructor(
+    response: Pick<HTTPResponse, 'status' | 'statusText' | 'headers' | 'url'>,
+    readonly incomplete = false,
+  ) {
     const status = response.status()
     const retryAfterMs = parseRetryAfter(response.headers()['retry-after'])
     const retryAdvice =
@@ -55,6 +58,11 @@ export function canRetry(error: unknown, maxRetryDelayMs = MAX_RETRY_DELAY_MS): 
   )
 }
 
+/** A transport timeout cannot erase an HTTP denial already received for this main navigation. */
+export function navigationFailure(error: unknown, pending?: CrawlHttpError): unknown {
+  return pending && !(error instanceof CrawlHttpError) && canRetry(error) ? pending : error
+}
+
 export async function navigateWithRetries(
   page: Page,
   url: string,
@@ -64,15 +72,23 @@ export async function navigateWithRetries(
     signal?: AbortSignal
     retryDelayMs?: number
     maxRetryDelayMs?: number
+    pendingDenial?: () => CrawlHttpError | undefined
+    transfer?: () => Promise<HTTPResponse | null> | undefined
   },
 ): Promise<HTTPResponse> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       options.signal?.throwIfAborted()
-      const response = await page.goto(url, {
-        waitUntil: 'domcontentloaded',
-        timeout: options.pageLoadTimeoutMs,
-      })
+      const response = await page
+        .goto(url, {
+          waitUntil: 'domcontentloaded',
+          timeout: options.pageLoadTimeoutMs,
+        })
+        .catch((error: unknown) => {
+          const transfer = options.transfer?.()
+          if (transfer && error instanceof Error && error.message.includes('net::ERR_ABORTED')) return transfer
+          throw error
+        })
 
       if (!response) {
         throw new Error('Failed to load page: No response received')
@@ -84,6 +100,7 @@ export async function navigateWithRetries(
           response.url(),
           'The site returned a browser challenge; stop requests and review access with the site operator',
           parseRetryAfter(response.headers()['retry-after']),
+          response.status(),
         )
       }
 
@@ -100,7 +117,8 @@ export async function navigateWithRetries(
       }
 
       return response
-    } catch (error) {
+    } catch (caught) {
+      const error = navigationFailure(caught, options.pendingDenial?.())
       if (attempt >= options.retries || !canRetry(error, options.maxRetryDelayMs)) {
         throw error
       }
