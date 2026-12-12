@@ -91,6 +91,7 @@ jobs:
     timeout-minutes: 45
     env:
       IMAGE_REPOSITORY: ghcr.io/wanted80/chromler
+      RELEASE_TAG: ${{ github.ref_name }}
     permissions:
       contents: write
       packages: write
@@ -99,19 +100,52 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify tag matches Chromler version
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
         run: >-
           docker run --rm --network none --read-only
           --mount "type=bind,source=$PWD,target=/release,readonly"
           node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
           node /release/scripts/release-check.mjs "$RELEASE_TAG"
 
+      - name: Prepare the draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_QUERY: |
+            query($owner: String!, $repo: String!, $tag: String!) {
+              repository(owner: $owner, name: $repo) { release(tagName: $tag) { isDraft } }
+            }
+        run: |
+          # A manually pushed tag may have no release. Keep Release Please's notes on existing drafts.
+          draft=$(gh api graphql -f query="$RELEASE_QUERY" -F owner='{owner}' -F repo='{repo}' \
+            -F tag="$RELEASE_TAG" --jq '.data.repository.release.isDraft | tostring')
+          if [[ "$draft" == null ]]; then
+            gh release create "$RELEASE_TAG" --draft --verify-tag --generate-notes
+          elif [[ "$draft" != true ]]; then
+            echo "::error::Release $RELEASE_TAG is already published. Use a new version for immutable release assets."
+            exit 1
+          fi
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Export Linux CLI binaries
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --target cli-artifact --output "type=local,dest=$RUNNER_TEMP/chromler-cli" .
+          cd "$RUNNER_TEMP/chromler-cli"
+          mv linux_amd64/chromler chromler-linux-amd64
+          mv linux_arm64/chromler chromler-linux-arm64
+          sha256sum chromler-linux-amd64 chromler-linux-arm64 > SHA256SUMS
+
+      - name: Attach the CLI to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/chromler-cli"
+          gh release upload "$RELEASE_TAG" chromler-linux-amd64 chromler-linux-arm64 SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -152,22 +186,7 @@ jobs:
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: printf 'Published image\n\n    %s@%s\n' "$IMAGE_REPOSITORY" "$IMAGE_DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Export Linux CLI binaries
-        run: |
-          docker buildx build --platform linux/amd64,linux/arm64 \
-            --target cli-artifact --output "type=local,dest=$RUNNER_TEMP/chromler-cli" .
-          cd "$RUNNER_TEMP/chromler-cli"
-          mv linux_amd64/chromler chromler-linux-amd64
-          mv linux_arm64/chromler chromler-linux-arm64
-          sha256sum chromler-linux-amd64 chromler-linux-arm64 > SHA256SUMS
-
-      - name: Attach the CLI to the GitHub release
+      - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          cd "$RUNNER_TEMP/chromler-cli"
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" ||
-            gh release create "$RELEASE_TAG" --verify-tag --generate-notes --repo "$GITHUB_REPOSITORY"
-          gh release upload "$RELEASE_TAG" chromler-linux-amd64 chromler-linux-arm64 SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --clobber
+        run: gh release edit "$RELEASE_TAG" --draft=false
