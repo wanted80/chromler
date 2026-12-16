@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/wanted80/chromler/compare/v1.1.3...v1.2.0) (2026-12-16)
+
+
+### Features
+
+* **cli:** add outdated and default updates to the latest stable release ([#10](https://github.com/wanted80/chromler/issues/10)) ([8900a89](https://github.com/wanted80/chromler/commit/8900a89bdb5b6e9907ca9faa28324c3cca2d460e))
+
 ## [1.1.3](https://github.com/wanted80/chromler/compare/v1.1.2...v1.1.3) (2026-12-16)
 
 
