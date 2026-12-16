@@ -193,6 +193,37 @@ for (const accept of ['application/json', 'image/png']) {
   )
 }
 
+await test('POST /crawl renders HTML with an empty reason phrase without retrying', { timeout: 15000 }, async (t) => {
+  const requests: string[] = []
+  const html = '<main></main><script>document.querySelector("main").textContent = "Ready"</script>'
+  const f = await fixture(t, (req, res) => {
+    requests.push(req.url!)
+    res.setHeader('Content-Type', 'text/html')
+    if (req.url === '/gzip') res.writeHead(200, '', { 'Content-Encoding': 'gzip' }).end(gzipSync(html))
+    else res.writeHead(200, '', { 'Content-Length': Buffer.byteLength(html) }).end(html)
+  })
+  const paths = ['/fixed', '/gzip']
+  for (const path of paths) {
+    const response = await f.request(path)
+    const body = (await response.json()) as { content: string; status: number }
+    assert.equal(response.status, 200, JSON.stringify(body))
+    assert.equal(body.status, 200)
+    assert.match(body.content, /<main>Ready<\/main>/)
+  }
+  assert.deepEqual(requests, paths)
+})
+
+await test('an empty reason phrase preserves the upstream error and Retry-After', { timeout: 10000 }, async (t) => {
+  const f = await fixture(t, (_req, res) => {
+    res.writeHead(520, '', { 'Content-Type': 'text/html', 'Retry-After': '120' }).end('<main>Unavailable</main>')
+  })
+  const response = await f.request('/unavailable')
+  assert.equal(response.status, 502)
+  assert.partialDeepStrictEqual(await response.json(), {
+    error: { code: 'UPSTREAM_HTTP_ERROR', upstreamStatus: 520, upstreamStatusText: '', retryAfterMs: 120000 },
+  })
+})
+
 await test(
   'a blocked HTML read retries the accepted job before its total deadline without VPN recovery',
   { timeout: 15000 },
