@@ -45,7 +45,7 @@ pub(crate) fn submit(deployment: &Deployment, options: CrawlOptions) -> Result<(
         return Err(Error::input("The crawl request exceeds 16 KiB."));
     }
     let format = if options.json { "json" } else { "raw" };
-    let mut command = deployment.compose_command();
+    let mut command = deployment.compose_command()?;
     command.args([
         "exec",
         "-T",

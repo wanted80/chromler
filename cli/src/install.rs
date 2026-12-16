@@ -1,3 +1,4 @@
+mod release;
 mod setup;
 mod transaction;
 
@@ -6,6 +7,7 @@ use crate::deployment::{self, Deployment, launcher_name, receipt_path};
 use crate::docker;
 use crate::error::{Error, Result};
 use crate::{files, operations, terminal};
+pub(crate) use release::outdated;
 use setup::{credentials, write_configuration};
 use std::env;
 use std::fs;
@@ -34,11 +36,15 @@ pub(crate) fn install(deployment: &Deployment, options: InstallOptions) -> Resul
     install_selected(deployment, options, false)
 }
 
-fn install_selected(deployment: &Deployment, options: InstallOptions, update: bool) -> Result<()> {
+fn install_selected(
+    deployment: &Deployment,
+    mut options: InstallOptions,
+    update: bool,
+) -> Result<()> {
     let path = &deployment.path;
     let bin = match options.bin_dir.clone() {
         Some(bin) => bin,
-        None if marker(path)? => recorded_bin(path)?,
+        None if deployment.is_managed()? => recorded_bin(path)?,
         None => deployment::home()?.join(".local/bin"),
     };
     let parent = path
@@ -46,7 +52,7 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
         .ok_or_else(|| Error::input("Select a deployment directory with a parent."))?;
     fs::create_dir_all(parent).map_err(|error| Error::io("Prepare installation parent", error))?;
     let _lock = deployment.lock()?;
-    let existing = preflight(path)?;
+    let existing = preflight(deployment)?;
     if update && !existing {
         return Err(Error::input("Run chromler install first."));
     }
@@ -57,11 +63,7 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
         ));
     }
     if existing && path.join("compose.yaml").is_file() {
-        deployment.check_project_owner(if update {
-            deployment::Ownership::Reserve
-        } else {
-            deployment::Ownership::Check
-        })?;
+        deployment.check_project_owner(deployment::Ownership::Check)?;
     }
     let launcher = bin.join(launcher_name());
     check_launcher(path, &launcher)?;
@@ -70,6 +72,19 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
     } else {
         Some(credentials(&options)?)
     };
+    if update && options.image.is_none() {
+        let source = optional_read(&path.join(".chromler-source"))?;
+        if !source.trim().is_empty() {
+            options.build = Some(source.trim_end_matches('\n').into());
+        } else if let Some(image) = release::select_update(deployment, options.non_interactive)? {
+            options.image = Some(image);
+        } else {
+            return Ok(());
+        }
+    }
+    if update && path.join("compose.yaml").is_file() {
+        deployment.check_project_owner(deployment::Ownership::Reserve)?;
+    }
     let source = options
         .build
         .as_ref()
@@ -85,7 +100,8 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
         .transpose()?;
 
     terminal::progress("Image", "Preparing the Chromler release");
-    let track = source.is_none() && options.image.is_none();
+    // Keep the tracking marker for older launchers used during rollbacks.
+    let track = source.is_none() && options.image.as_deref().is_none_or(release::official);
     let image = select_image(source.as_deref(), options.image.as_deref(), update)?;
     let stage =
         tempfile::tempdir_in(parent).map_err(|error| Error::io("Stage deployment", error))?;
@@ -185,31 +201,22 @@ fn install_selected(deployment: &Deployment, options: InstallOptions, update: bo
     }
 }
 
-pub(crate) fn update(deployment: &Deployment, image: Option<String>) -> Result<()> {
-    if !marker(&deployment.path)? {
+pub(crate) fn update(deployment: &Deployment, image: Option<String>, yes: bool) -> Result<()> {
+    if !deployment.is_managed()? {
         return Err(Error::input("Run chromler install first."));
     }
-    let mut options = InstallOptions {
+    let options = InstallOptions {
         image,
-        non_interactive: true,
+        non_interactive: yes,
         ..InstallOptions::default()
     };
-    if options.image.is_none() {
-        let source = optional_read(&deployment.path.join(".chromler-source"))?;
-        let track = optional_read(&deployment.path.join(".chromler-track"))?;
-        if !source.trim().is_empty() {
-            options.build = Some(source.trim_end_matches('\n').into());
-        } else if track.trim() != "latest" {
-            options.image = Some(deployment.image()?);
-        }
-    }
     install_selected(deployment, options, true)
 }
 
 pub(crate) fn uninstall(deployment: &Deployment) -> Result<()> {
     let _lock = deployment.lock()?;
     let path = &deployment.path;
-    if !marker(path)? {
+    if !deployment.is_managed()? {
         return Err(Error::input(
             "Uninstall requires a managed Chromler deployment.",
         ));
@@ -238,7 +245,8 @@ pub(crate) fn uninstall(deployment: &Deployment) -> Result<()> {
     Ok(())
 }
 
-fn preflight(path: &Path) -> Result<bool> {
+fn preflight(deployment: &Deployment) -> Result<bool> {
+    let path = &deployment.path;
     match fs::symlink_metadata(path) {
         Ok(metadata) if !metadata.is_dir() => {
             return Err(Error::input(
@@ -249,7 +257,7 @@ fn preflight(path: &Path) -> Result<bool> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(Error::io("Inspect deployment", error)),
     }
-    let existing = marker(path)?;
+    let existing = deployment.is_managed()?;
     if !existing
         && fs::read_dir(path)
             .map_err(|error| Error::io("Inspect deployment", error))?
@@ -291,17 +299,6 @@ fn recorded_bin(path: &Path) -> Result<PathBuf> {
     Ok(bin)
 }
 
-fn marker(path: &Path) -> Result<bool> {
-    let record = path.join(".chromler-install");
-    if files::regular(&record)?.is_none() {
-        return Ok(false);
-    }
-    if read(&record, "Read installation marker")?.trim_end() != "chromler" {
-        return Err(Error::config("Invalid Chromler installation marker."));
-    }
-    Ok(true)
-}
-
 fn check_launcher(path: &Path, launcher: &Path) -> Result<()> {
     let record = files::regular(&receipt_path(launcher))?;
     if record.is_some() && !receipt_matches(path, launcher)? {
@@ -340,6 +337,15 @@ fn receipt_matches(path: &Path, launcher: &Path) -> Result<bool> {
     Ok(optional_read(&record)?.trim_end_matches('\n') == path_text(path)?)
 }
 
+fn valid_digest(digest: &str) -> bool {
+    digest.strip_prefix("sha256:").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
 fn select_image(source: Option<&Path>, image: Option<&str>, update: bool) -> Result<String> {
     if let Some(source) = source {
         let mut command = docker::command();
@@ -362,17 +368,10 @@ fn select_image(source: Option<&Path>, image: Option<&str>, update: bool) -> Res
         &latest,
     ]);
     let digests = docker::capture(command, "Read release digest")?;
-    let prefix = format!("{RELEASE}@sha256:");
+    let prefix = format!("{RELEASE}@");
     digests
         .lines()
-        .find(|line| {
-            line.strip_prefix(&prefix).is_some_and(|hash| {
-                hash.len() == 64
-                    && hash
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            })
-        })
+        .find(|line| line.strip_prefix(&prefix).is_some_and(valid_digest))
         .map(str::to_owned)
         .ok_or_else(|| Error::docker("Cannot pin the public Chromler image digest."))
 }

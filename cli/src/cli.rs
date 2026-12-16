@@ -32,8 +32,16 @@ pub(crate) struct Cli {
 pub(crate) enum Command {
     /// Install Chromler from a release image or source checkout.
     Install(InstallOptions),
-    /// Change the image or rebuild the recorded source checkout, then start.
-    Update { image: Option<String> },
+    /// Update to the latest stable Chromler release or refresh a custom image or source build.
+    Update {
+        /// Apply this image directly, for example to roll back to a specific release.
+        image: Option<String>,
+        /// Accept the latest release without prompting.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Compare the installed version with the latest stable release without pulling it.
+    Outdated,
     /// Remove the managed launcher and containers while preserving configuration and volumes.
     Uninstall,
     /// Inspect or edit the worker's JSONC configuration.

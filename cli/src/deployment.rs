@@ -53,6 +53,19 @@ impl Deployment {
         }
     }
 
+    pub(crate) fn is_managed(&self) -> Result<bool> {
+        let record = self.path.join(".chromler-install");
+        if crate::files::regular(&record)?.is_none() {
+            return Ok(false);
+        }
+        let marker = fs::read_to_string(record)
+            .map_err(|error| Error::io("Read installation marker", error))?;
+        if marker.trim_end() != "chromler" {
+            return Err(Error::config("Invalid Chromler installation marker."));
+        }
+        Ok(true)
+    }
+
     pub(crate) fn lock(&self) -> Result<fs::File> {
         let parent = self
             .path
@@ -82,12 +95,15 @@ impl Deployment {
         Ok(lock)
     }
 
-    pub(crate) fn compose_command(&self) -> Command {
+    pub(crate) fn compose_command(&self) -> Result<Command> {
         self.compose_file_command(&self.path.join("compose.yaml"))
     }
 
-    fn compose_file_command(&self, compose: &Path) -> Command {
+    fn compose_file_command(&self, compose: &Path) -> Result<Command> {
         let mut command = docker::command();
+        if self.is_managed()? {
+            command.env_remove("CHROMLER_IMAGE");
+        }
         command
             .env_remove("COMPOSE_PROJECT_NAME")
             .env(
@@ -104,17 +120,17 @@ impl Deployment {
             .arg("-f")
             .arg(compose)
             .args(["--profile", "http"]);
-        command
+        Ok(command)
     }
 
     pub(crate) fn compose(&self, args: &[&str]) -> Result<()> {
-        let mut command = self.compose_command();
+        let mut command = self.compose_command()?;
         command.args(args);
         docker::run(command, "Docker Compose")
     }
 
     pub(crate) fn capture(&self, args: &[&str]) -> Result<String> {
-        let mut command = self.compose_command();
+        let mut command = self.compose_command()?;
         command.args(args);
         docker::capture(command, "Docker Compose")
     }
@@ -246,7 +262,7 @@ impl Deployment {
     }
 
     pub(crate) fn config_path_for(&self, compose: &Path) -> Result<PathBuf> {
-        let mut command = self.compose_file_command(compose);
+        let mut command = self.compose_file_command(compose)?;
         command.args(["config", "--format", "json"]);
         let json = docker::capture(command, "Resolve preserved configuration")?;
         let config = serde_json::from_str(&json)
