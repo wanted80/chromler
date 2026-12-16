@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.2](https://github.com/wanted80/chromler/compare/v1.1.1...v1.1.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **cli:** distinguish HTTP VPN health from exit verification ([#6](https://github.com/wanted80/chromler/issues/6)) ([250c0a5](https://github.com/wanted80/chromler/commit/250c0a52e7299247bf7feb1993a111ecde2a810e))
+
 ## [1.1.1](https://github.com/wanted80/chromler/compare/v1.1.0...v1.1.1) (2026-12-12)
 
 
