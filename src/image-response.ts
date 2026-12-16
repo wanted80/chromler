@@ -176,7 +176,9 @@ export async function captureImageResponse(
         await client.send('Fetch.fulfillRequest', {
           requestId: event.requestId,
           responseCode: status,
-          responsePhrase: event.responseStatusText,
+          // CDP rejects an empty phrase. Chromium trims a single space back to the
+          // original empty text, even for status codes without a default phrase.
+          responsePhrase: event.responseStatusText || ' ',
           responseHeaders: [
             ...event.responseHeaders.filter(
               ({ name }) => !['content-length', 'transfer-encoding', 'content-encoding'].includes(name.toLowerCase()),
