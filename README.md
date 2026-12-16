@@ -26,9 +26,11 @@ installation. I also replaced the original Bash management script with a Rust CL
 
 ## CLI preview
 
-![Terminal recording of Chromler's Rust CLI commands, options and dashboard](docs/media/chromler-cli.gif)
+![Chromler CLI showing a version check, update confirmation, help menus and dashboard](docs/media/chromler-cli.gif)
 
-The recording shows the Rust CLI's help menus and both dashboard tabs with the worker offline.
+The recording shows how to check for a release with `chromler outdated`, confirm an upgrade
+with `chromler update`, and check the version again. It uses a simulated upgrade and shows
+the help menus and both dashboard tabs with the worker offline.
 
 ## Quick start
 
@@ -51,6 +53,9 @@ diagnostics and **Q** to exit.
 Run the browser worker, the HTTP proxy, or both. The [VPN settings](docs/deployment.md#choose-which-vpns-run)
 let you share a WireGuard file with separate country pools or supply a second device file.
 Use `chromler install --http-only` for a new standalone proxy.
+
+Use `chromler outdated` to check for a new release. For official images, `chromler update`
+shows both versions and asks before installing the latest stable release. These checks use Docker Buildx.
 
 See the [deployment guide](docs/deployment.md) for your first crawl and updates. To remove the
 deployment while preserving configuration, credentials and saved cooldowns, use
