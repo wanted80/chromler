@@ -160,7 +160,7 @@ export type BrowserRuntimeInfo = {
 }
 
 // x-release-please-start-version
-const VERSION = '1.1.1'
+const VERSION = '1.1.2'
 // x-release-please-end
 
 export const DEFAULT_BLOCKED_RESOURCE_TYPES = ['image', 'media']
