@@ -1,10 +1,10 @@
 //! Exercise the real CLI and filesystem with a process-local Docker substitute.
 #![cfg(unix)]
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
 struct Fixture {
@@ -24,7 +24,24 @@ impl Fixture {
             r#"#!/bin/sh
 set -eu
 case "$1" in
-  image|rm|pull) ;;
+  buildx)
+    test "$2 $3 $4" = 'imagetools inspect ghcr.io/wanted80/chromler:latest'
+    cat "$FIXTURE/release" ;;
+  container|image)
+    case "$*" in
+      *org.opencontainers.image.version*)
+        if test -f "$FIXTURE/inspect-error"; then echo 'permission denied' >&2; exit 1; fi
+        if test "$1" = container; then
+          cat "$FIXTURE/worker-version"
+        elif test -f "$FIXTURE/image-version"; then
+          cat "$FIXTURE/image-version"
+        else
+          echo "Error response from daemon: No such image: $5" >&2
+          exit 1
+        fi ;;
+    esac ;;
+  pull|build) echo "$*" >>"$FIXTURE/pulls" ;;
+  rm) ;;
   ps)
     case "$*" in
       *"--filter label=com.docker.compose.project.working_dir="*)
@@ -84,6 +101,7 @@ case "$1" in
     ;;
   compose)
     test -z "${COMPOSE_PROJECT_NAME:-}" || exit 7
+    test "${CHROMLER_IMAGE:-}" = "${EXPECTED_IMAGE_OVERRIDE:-}" || exit 7
     echo "$*" >>"$FIXTURE/compose-log"
     case "$*" in
       *'config --services')
@@ -93,7 +111,10 @@ case "$1" in
           if test ! -f "$FIXTURE/broken"; then echo vpn-release; fi
         fi ;;
       *'config --images vpn') echo fixture-vpn ;;
-      *'config --format json') printf '{"name":"fixture","services":{"vpn-config":{"image":"fixture"},"worker":{"volumes":[{"type":"bind","target":"/app/config.jsonc","source":"config.jsonc"}]}}}\n' ;;
+      *'config --format json')
+        image=$(sed -n 's/^CHROMLER_IMAGE=//p' "$5")
+        image=${CHROMLER_IMAGE:-$image}
+        printf '{"name":"fixture","services":{"vpn-config":{"image":"%s"},"worker":{"volumes":[{"type":"bind","target":"/app/config.jsonc","source":"config.jsonc"}]}}}\n' "$image" ;;
       *'Math.ceil('*) exit 7 ;;
       *'vpn-config validate-both') test ! -f "$FIXTURE/invalid-pair" ;;
       *'vpn-config validate-http'|*'vpn-config validate-browser'|*'vpn-config validate')
@@ -122,7 +143,7 @@ esac
         }
         fs::write(
             bundle.join(".env.example"),
-            "CHROMLER_IMAGE=example\nCOMPOSE_PROJECT_NAME=fixture\nHTTP_WIREGUARD_CONFIG=\n",
+            "CHROMLER_IMAGE=ghcr.io/wanted80/chromler:1.1.1 # x-release-please-version\nCOMPOSE_PROJECT_NAME=fixture\nHTTP_WIREGUARD_CONFIG=\n",
         )?;
         fs::write(root.path().join("provider.conf"), "fixture credential")?;
         Ok(Self {
@@ -147,18 +168,61 @@ esac
     }
 
     fn install(&self) -> io::Result<Output> {
+        self.install_image("fixture")
+    }
+
+    fn install_image(&self, image: &str) -> io::Result<Output> {
         self.command()
             .args([
                 "install",
                 "--non-interactive",
                 "--image",
-                "fixture",
+                image,
                 "--bin-dir",
             ])
             .arg(&self.bin)
             .arg("--wireguard")
             .arg(self.root.path().join("provider.conf"))
             .output()
+    }
+
+    fn release(version: &str) -> io::Result<Self> {
+        let fixture = Self::new()?;
+        success(&fixture.install_image("ghcr.io/wanted80/chromler:1.1.1")?);
+        // Older launchers left this empty after an explicit tag or digest.
+        fs::write(fixture.deployment.join(".chromler-track"), "")?;
+        fs::write(fixture.root.path().join("worker-running"), "")?;
+        fs::write(fixture.root.path().join("worker-version"), "1.1.1")?;
+        let bundle = fixture.root.path().join("bundle");
+        fs::write(bundle.join("chromler"), format!("CLI {version}"))?;
+        fs::write(bundle.join("compose.yaml"), format!("Compose {version}"))?;
+        fs::write(
+            bundle.join(".env.example"),
+            format!(
+                "CHROMLER_IMAGE=ghcr.io/wanted80/chromler:{version} # x-release-please-version\n"
+            ),
+        )?;
+        fs::write(
+            fixture.root.path().join("release"),
+            format!("sha256:{} {version} {version} \n", "a".repeat(64)),
+        )?;
+        Ok(fixture)
+    }
+
+    fn answer_update(&self, answer: &str) -> io::Result<Output> {
+        let mut child = self
+            .command()
+            .arg("update")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("missing stdin"))?
+            .write_all(answer.as_bytes())?;
+        child.wait_with_output()
     }
 }
 
@@ -168,6 +232,288 @@ fn success(output: &Output) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn outdated_and_declining_an_update_preserve_the_pinned_deployment() -> io::Result<()> {
+    let f = Fixture::release("1.1.10")?;
+    let env = f.deployment.join(".env");
+    let original = fs::read(&env)?;
+    let check = f.command().arg("outdated").output()?;
+    success(&check);
+    let report = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        report.contains("1.1.1") && report.contains("1.1.10") && report.contains("chromler update")
+    );
+    for answer in ["n\n", "\n"] {
+        let declined = f.answer_update(answer)?;
+        success(&declined);
+        assert!(String::from_utf8_lossy(&declined.stderr).contains("1.1.1 to 1.1.10"));
+    }
+    let eof = f.command().arg("update").output()?;
+    assert!(!eof.status.success());
+    assert!(String::from_utf8_lossy(&eof.stderr).contains("--yes"));
+    assert_eq!(fs::read(env)?, original);
+    assert!(!f.root.path().join("pulls").exists());
+    assert!(!f.root.path().join("volume-owner").exists());
+    assert!(!fs::read_to_string(f.root.path().join("compose-log"))?.contains(" stop "));
+    Ok(())
+}
+
+#[test]
+fn plain_update_replaces_an_old_official_pin_with_the_confirmed_digest() -> io::Result<()> {
+    for unattended in [false, true] {
+        let f = Fixture::release("1.1.10")?;
+        let result = if unattended {
+            f.command()
+                .env("CHROMLER_IMAGE", "stale")
+                .args(["update", "--yes"])
+                .output()?
+        } else {
+            f.answer_update("Yes\n")?
+        };
+        success(&result);
+        let image = format!("ghcr.io/wanted80/chromler@sha256:{}", "a".repeat(64));
+        assert_eq!(
+            fs::read_to_string(f.root.path().join("pulls"))?,
+            format!("pull {image}\n")
+        );
+        assert!(
+            fs::read_to_string(f.deployment.join(".env"))?
+                .contains(&format!("CHROMLER_IMAGE={image}\n"))
+        );
+        assert_eq!(
+            fs::read_to_string(f.deployment.join(".chromler-track"))?,
+            "latest"
+        );
+        assert!(
+            fs::read_to_string(f.root.path().join("compose-log"))?
+                .contains("check-vpn --role=browser")
+        );
+        fs::write(f.root.path().join("worker-version"), "1.1.10")?;
+        let again = f.command().arg("update").output()?;
+        success(&again);
+        assert!(String::from_utf8_lossy(&again.stdout).contains("up to date"));
+        assert_eq!(
+            fs::read_to_string(f.root.path().join("pulls"))?,
+            format!("pull {image}\n")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn latest_version_does_not_prompt_pull_or_restart() -> io::Result<()> {
+    let f = Fixture::release("1.1.1")?;
+    for action in ["outdated", "update"] {
+        let output = f.command().arg(action).output()?;
+        success(&output);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("up to date"));
+    }
+    assert!(!f.root.path().join("pulls").exists());
+    assert!(!fs::read_to_string(f.root.path().join("compose-log"))?.contains(" stop "));
+    Ok(())
+}
+
+#[test]
+fn outdated_uses_the_running_worker_before_the_local_image() -> io::Result<()> {
+    let f = Fixture::release("1.1.10")?;
+    let root = f.root.path();
+    fs::copy(
+        root.join("bundle/.env.example"),
+        f.deployment.join(".env.example"),
+    )?;
+    fs::write(root.join("image-version"), "1.1.10")?;
+    fs::write(root.join("worker-version"), "1.1.9")?;
+    let active = f.command().arg("outdated").output()?;
+    success(&active);
+    let report = String::from_utf8_lossy(&active.stdout);
+    assert!(report.contains("1.1.9") && report.contains("chromler update"));
+    fs::remove_file(root.join("worker-running"))?;
+    let stopped = f.command().arg("outdated").output()?;
+    success(&stopped);
+    assert!(String::from_utf8_lossy(&stopped.stdout).contains("1.1.10 is up to date"));
+    assert!(!root.join("pulls").exists());
+    Ok(())
+}
+
+#[test]
+fn refreshed_latest_image_does_not_hide_an_older_managed_bundle() -> io::Result<()> {
+    for running in [false, true] {
+        let f = Fixture::release("1.1.10")?;
+        let root = f.root.path();
+        let env = f.deployment.join(".env");
+        fs::write(&env, fs::read_to_string(&env)?.replace(":1.1.1", ":latest"))?;
+        fs::write(root.join("image-version"), "1.1.10")?;
+        fs::write(root.join("worker-version"), "1.1.10")?;
+        if !running {
+            fs::remove_file(root.join("worker-running"))?;
+        }
+        let check = f.command().arg("outdated").output()?;
+        success(&check);
+        let report = String::from_utf8_lossy(&check.stdout);
+        assert!(
+            report.contains("1.1.1 ") && report.contains("chromler update"),
+            "{report}"
+        );
+        assert!(!root.join("pulls").exists());
+        let update = f.answer_update("y\n")?;
+        success(&update);
+        assert!(String::from_utf8_lossy(&update.stderr).contains("1.1.1 to 1.1.10"));
+        assert_eq!(fs::read_to_string(f.bin.join("chromler"))?, "CLI 1.1.10");
+        assert_eq!(
+            fs::read_to_string(f.deployment.join("compose.yaml"))?,
+            "Compose 1.1.10"
+        );
+        assert!(fs::read_to_string(env)?.contains("chromler@sha256:"));
+    }
+    Ok(())
+}
+
+#[test]
+fn stopped_install_can_update_or_restore_a_pruned_image() -> io::Result<()> {
+    for target in ["1.1.10", "1.1.1"] {
+        let f = Fixture::release(target)?;
+        let root = f.root.path();
+        fs::remove_file(root.join("worker-running"))?;
+        let check = f.command().arg("outdated").output()?;
+        success(&check);
+        let report = String::from_utf8_lossy(&check.stdout);
+        assert!(report.contains("missing") && report.contains("chromler update"));
+        let cancelled = f.answer_update("\n")?;
+        success(&cancelled);
+        if target == "1.1.1" {
+            assert!(
+                String::from_utf8_lossy(&cancelled.stderr)
+                    .contains("Restore the Chromler 1.1.1 image")
+            );
+        }
+        assert!(!root.join("pulls").exists());
+        success(&f.command().args(["update", "--yes"]).output()?);
+        assert_eq!(
+            fs::read_to_string(root.join("pulls"))?,
+            format!("pull ghcr.io/wanted80/chromler@sha256:{}\n", "a".repeat(64))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn inspection_errors_do_not_trigger_image_recovery() -> io::Result<()> {
+    let f = Fixture::release("1.1.10")?;
+    let root = f.root.path();
+    fs::remove_file(root.join("worker-running"))?;
+    fs::write(root.join("inspect-error"), "")?;
+    let failed = f.command().args(["update", "--yes"]).output()?;
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("permission denied"));
+    assert!(!root.join("pulls").exists());
+    assert!(!fs::read_to_string(root.join("compose-log"))?.contains(" stop "));
+    Ok(())
+}
+
+#[test]
+fn an_older_component_does_not_authorize_downgrading_the_other() -> io::Result<()> {
+    let f = Fixture::release("1.1.9")?;
+    let root = f.root.path();
+    for (bundle, worker) in [("1.1.10", "1.1.1"), ("1.1.1", "1.1.10")] {
+        fs::write(
+            f.deployment.join(".env.example"),
+            format!("CHROMLER_IMAGE=ghcr.io/wanted80/chromler:{bundle}\n"),
+        )?;
+        fs::write(root.join("worker-version"), worker)?;
+        let check = f.command().args(["update", "--yes"]).output()?;
+        success(&check);
+        assert!(String::from_utf8_lossy(&check.stdout).contains("1.1.10 is newer"));
+    }
+    assert!(!root.join("pulls").exists());
+    assert!(!fs::read_to_string(root.join("compose-log"))?.contains(" stop "));
+    Ok(())
+}
+
+#[test]
+fn unmanaged_compose_preserves_the_shell_image_override() -> io::Result<()> {
+    let f = Fixture::release("1.1.10")?;
+    fs::remove_file(f.deployment.join(".chromler-install"))?;
+    let result = f
+        .command()
+        .env("CHROMLER_IMAGE", "chromler:local")
+        .env("EXPECTED_IMAGE_OVERRIDE", "chromler:local")
+        .arg("validate")
+        .output()?;
+    success(&result);
+    Ok(())
+}
+
+#[test]
+fn unmanaged_outdated_reports_versions_without_suggesting_a_managed_update() -> io::Result<()> {
+    let f = Fixture::release("1.1.10")?;
+    fs::remove_file(f.deployment.join(".chromler-install"))?;
+    let check = f.command().arg("outdated").output()?;
+    success(&check);
+    let report = String::from_utf8_lossy(&check.stdout);
+    assert!(report.contains("1.1.1 ") && report.contains("1.1.10"));
+    assert!(!report.contains("chromler update"), "{report}");
+    assert!(!f.root.path().join("pulls").exists());
+    Ok(())
+}
+
+#[test]
+fn update_never_downgrades_or_guesses_missing_release_metadata() -> io::Result<()> {
+    let f = Fixture::release("1.1.0")?;
+    let root = f.root.path();
+    let ahead = f.command().args(["update", "-y"]).output()?;
+    success(&ahead);
+    assert!(String::from_utf8_lossy(&ahead.stdout).contains("newer"));
+    let digest = "a".repeat(64);
+    for bad in [
+        "sha256:bad 1.1.3".to_owned(),
+        format!("sha256:{digest} 1.1.3  \n"),
+        format!("sha256:{digest} 1.1.2 1.1.3"),
+        format!("sha256:{digest} invalid"),
+    ] {
+        fs::write(root.join("release"), bad)?;
+        assert!(
+            !f.command()
+                .args(["update", "-y"])
+                .output()?
+                .status
+                .success()
+        );
+    }
+    fs::remove_file(root.join("release"))?;
+    assert!(!f.command().arg("outdated").output()?.status.success());
+    assert!(
+        !f.command()
+            .args(["update", "-y"])
+            .output()?
+            .status
+            .success()
+    );
+    assert!(!root.join("pulls").exists());
+    assert!(!fs::read_to_string(root.join("compose-log"))?.contains(" stop "));
+    Ok(())
+}
+
+#[test]
+fn custom_images_and_source_builds_keep_their_update_source() -> io::Result<()> {
+    let f = Fixture::new()?;
+    let root = f.root.path();
+    let custom = "ghcr.io/wanted80/chromler-custom:prod";
+    success(&f.install_image(custom)?);
+    success(&f.command().arg("update").output()?);
+    assert_eq!(
+        fs::read_to_string(root.join("pulls"))?,
+        format!("pull {custom}\n")
+    );
+    fs::write(root.join("Dockerfile"), "")?;
+    fs::write(
+        f.deployment.join(".chromler-source"),
+        root.as_os_str().as_encoded_bytes(),
+    )?;
+    success(&f.command().arg("update").output()?);
+    assert!(fs::read_to_string(root.join("pulls"))?.contains("build --tag chromler:local"));
+    Ok(())
 }
 
 #[test]

@@ -49,7 +49,7 @@ fn dispatch(deployment: &Deployment, command: Command) -> Result<(), Error> {
         Command::Install(options) => install::install(deployment, options),
         Command::Config { command } => configuration::configure(deployment, command),
         Command::Uninstall => install::uninstall(deployment),
-        Command::Update { image } => install::update(deployment, image),
+        Command::Update { image, yes } => install::update(deployment, image, yes),
         Command::PruneImages {
             all,
             older_than,
@@ -59,7 +59,11 @@ fn dispatch(deployment: &Deployment, command: Command) -> Result<(), Error> {
             deployment.require_files()?;
             let _lock = if matches!(
                 command,
-                Command::Logs { .. } | Command::Dashboard | Command::Status | Command::Crawl(_)
+                Command::Logs { .. }
+                    | Command::Dashboard
+                    | Command::Status
+                    | Command::Crawl(_)
+                    | Command::Outdated
             ) {
                 None
             } else {
@@ -98,6 +102,7 @@ fn dispatch(deployment: &Deployment, command: Command) -> Result<(), Error> {
                     prune_images,
                 } => operations::down(deployment, remove_orphans, prune_images),
                 Command::Status => dashboard::print_status(deployment),
+                Command::Outdated => install::outdated(deployment),
                 Command::Dashboard => dashboard::open(deployment),
                 Command::Logs { service } => operations::logs(deployment, service),
                 Command::Browser { command } => operations::browser(deployment, command),

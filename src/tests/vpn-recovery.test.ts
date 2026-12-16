@@ -180,13 +180,15 @@ await test('repeated exits exhaust the configured budget and persist backoff wit
   assert.equal(restarted.snapshot().retryAt, retryAt)
 })
 
-await test('the recovery cycle deadline aborts slow readiness checks', async (t) => {
-  const recovery = new VpnRecovery({ ...settings, cycleTimeoutMs: 40, reconnectTimeoutMs: 30 }, await statePath(t), {
+await test('the recovery cycle deadline aborts slow readiness checks', async () => {
+  let readinessSignal: AbortSignal | undefined
+  const recovery = new VpnRecovery({ ...settings, cycleTimeoutMs: 40, reconnectTimeoutMs: 30 }, undefined, {
     signal: new AbortController().signal,
     reconnect: async () => {},
     stop: async () => {},
     stopped: async () => true,
     healthy: async (signal) => {
+      readinessSignal = signal
       await delay(1000, undefined, { signal })
       return false
     },
@@ -196,9 +198,12 @@ await test('the recovery cycle deadline aborts slow readiness checks', async (t)
     recycled: async () => {},
   })
   await recovery.request()
+  assert.ok(readinessSignal?.aborted)
+  assert.ok(readinessSignal.reason instanceof DOMException)
+  assert.equal(readinessSignal.reason.name, 'TimeoutError')
   assert.equal(recovery.snapshot().phase, 'backoff')
   assert.equal(recovery.snapshot().running, false)
-  assert.ok(recovery.snapshot().deadline! <= Date.now())
+  assert.equal(recovery.snapshot().lastError, 'RECOVERY_FAILED')
 })
 
 await test('unreadable recovery state is preserved and fails closed', async (t) => {

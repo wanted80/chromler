@@ -6,7 +6,8 @@ installation; use the later sections for configuration changes and upgrades.
 ## Prerequisites
 
 The release CLI supports Linux AMD64 and ARM64. You need Docker with Compose, `/dev/net/tun`,
-and a supported provider’s WireGuard file.
+and a supported provider’s WireGuard file. Stable release checks use Docker Buildx to read
+image metadata from GHCR.
 
 The browser worker has a 2 GiB memory limit. Chrome can exceed 1 GiB while loading pages; a lower
 limit can kill browser processes and leave an HTML read waiting until its timeout. Check container
@@ -292,15 +293,40 @@ cleanup; image pruning affects the whole Docker daemon, including other projects
 
 ## Image upgrades
 
-Once releases are published, update the image and matching management bundle together:
+Check the installed version against the latest stable release without downloading image layers,
+changing files or restarting services.
 
 ```sh
-chromler update ghcr.io/wanted80/chromler:1.0.0
+chromler outdated
 ```
 
-An install that tracks the public release uses `chromler update` to fetch the latest digest. An install
-with an explicit image keeps that reference until you supply a new tag or digest. Source installs
-rebuild their recorded checkout. The update extracts the matching deployment bundle and CLI,
+The check reads the running worker’s version label. For a stopped worker or an HTTP-only
+deployment it reads the configured local image. For managed official releases it also checks
+the version in the `.env.example` installed with the CLI and Compose files. Pulling a newer
+image alone leaves those files unchanged. A successful check exits with status zero
+whether or not a newer release exists.
+
+Run `chromler update` when no crawls are active. For official Chromler images, including previously
+selected tags and digests, it checks the latest stable release and prompts before pulling it.
+
+```text
+Update Chromler from 1.1.1 to 1.1.3 and restart services? [y/N]
+```
+
+Press Enter to cancel. Answer `y` or `yes` to install the exact digest shown by the registry
+for that version. Use `chromler update --yes` in unattended jobs. If the runtime and deployment
+files are current, both forms exit without restarting services. A newer version of either
+component prevents an automatic downgrade. If the worker is stopped and the image has been
+pruned, `update` can restore the image even when the deployment files are already current.
+
+An explicit `chromler update IMAGE` applies that image directly, including for rollbacks.
+The next plain update of an official image checks the latest stable release again.
+Source installs rebuild their recorded checkout and custom images keep their configured
+reference. Managed installations use the deployment’s `CHROMLER_IMAGE` even if the shell exports
+another value. Unmanaged Compose projects retain shell overrides and can use `chromler outdated`
+to check versions. Update those projects through their own Compose workflow.
+
+The update extracts the matching deployment bundle and CLI,
 validates existing configuration, and applies the enabled services with VPN health and exit checks. A failed
 pull or configuration check stops before services change. Application failures are reported without
 deleting saved state.

@@ -126,7 +126,7 @@ fn snapshot(deployment: &Deployment, view: View) -> Result<Value> {
     if view == View::Diagnostics {
         args.push("--observe");
     }
-    let mut command = deployment.compose_command();
+    let mut command = deployment.compose_command()?;
     command.args(args);
     let output = command
         .output()
