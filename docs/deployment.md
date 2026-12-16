@@ -94,13 +94,18 @@ chromler check
 chromler stop
 ```
 
-`status` displays a visual snapshot: verified/unavailable/disabled VPNs, applied providers,
+`status` displays a snapshot of VPN health, applied providers,
 countries, exit IPs, worker readiness, browser version, queue counts, recovery and site cooldowns.
 `dashboard` opens the live terminal view. Press **1** for overview, **2** for diagnostics, **R** to refresh, or **Q** to quit.
 Set `NO_COLOR` to disable color.
-These views read the worker's cached local status and never initiate external checks. A stopped
-worker is reported explicitly; `check` performs an independent exit verification through its coordinator.
-The optional HTTP tunnel has its own status. `logs vpn` and `logs http-vpn` show the respective logs.
+Both views read the worker's cached status without initiating external checks. They report a stopped
+worker explicitly. `logs vpn` and `logs http-vpn` show the respective logs.
+
+For the HTTP VPN, **Healthy (Gluetun)** means Gluetun reports a healthy tunnel with consistent exit IP
+and country data. Run `chromler check http` to verify the exit independently. With native Gluetun data,
+**Verified** returns to **Healthy (Gluetun)** when the check expires (60 seconds by default).
+Normal proxy traffic does not renew the check. **Verification failed** means the independent check
+failed even though Gluetun still reports a healthy tunnel.
 
 ## Uninstall
 
