@@ -222,12 +222,16 @@ fn overview(data: &Value, rows: &mut Vec<Row>) {
         let vpn = &status["vpnMetadata"][role];
         let (color, label) = if !enabled {
             (Color::DarkGrey, "Disabled")
+        } else if vpn["healthy"] != true {
+            (Color::Yellow, "Unavailable")
+        } else if role == "http" && !vpn["failureReason"].is_null() {
+            (Color::Yellow, "Verification failed")
         } else if vpn["verified"] == true {
             (Color::Green, "Verified")
-        } else if vpn["healthy"] == true {
-            (Color::Yellow, "Awaiting verification")
+        } else if role == "http" && vpn["source"] == "gluetun" {
+            (Color::Green, "Healthy (Gluetun)")
         } else {
-            (Color::Yellow, "Unavailable")
+            (Color::Yellow, "Awaiting verification")
         };
         rows.push((color, format!("  {title:>12}   {label}")));
         if enabled {
@@ -372,11 +376,35 @@ mod tests {
     #[test]
     fn overview_distinguishes_healthy_and_independently_verified_exits() {
         for (verified, label) in [(false, "Awaiting verification"), (true, "Verified")] {
-            let data =
-                json!({"status":{"vpnMetadata":{"browser":{"healthy":true, "verified":verified}}}});
+            let data = json!({"status":{"vpnMetadata":{"browser":{
+                "healthy": true, "source": "gluetun", "verified": verified
+            }}}});
             let mut rows = Vec::new();
             overview(&data, &mut rows);
             assert!(rows[0].1.ends_with(label));
+        }
+    }
+
+    #[test]
+    fn overview_shows_http_health_between_independent_checks() {
+        let failed = Some("verification failed: lookup unavailable");
+        for (verified, verified_at, failure, label) in [
+            (false, None, None, "Healthy (Gluetun)"),
+            (true, Some(1000), None, "Verified"),
+            (false, Some(1000), None, "Healthy (Gluetun)"),
+            (true, Some(1000), failed, "Verification failed"),
+            (false, Some(1000), failed, "Verification failed"),
+        ] {
+            let data = json!({
+                "httpEnabled": true,
+                "status": {"vpnMetadata": {"http": {
+                    "healthy": true, "source": "gluetun", "verified": verified,
+                    "verifiedAt": verified_at, "failureReason": failure
+                }}}
+            });
+            let mut rows = Vec::new();
+            overview(&data, &mut rows);
+            assert!(rows[2].1.ends_with(label), "{}", rows[2].1);
         }
     }
 }
