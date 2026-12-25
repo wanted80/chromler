@@ -820,7 +820,10 @@ async function configurePageForCrawl(
         options.signal?.throwIfAborted()
         if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
           const local = respond(request)
-          if (local) return await local
+          if (local) {
+            await local
+            return
+          }
           await options.navigationGuard?.(request.url())
         } else if (/^https?:\/\//.test(request.url())) {
           if ((await options.requestGuard?.(request.url())) === false) {

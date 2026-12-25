@@ -45,7 +45,13 @@ try {
     }
     if (viewing) {
       await poll()
-      polling = setInterval(() => void poll(), 1000)
+      polling = setInterval(() => {
+        poll().catch((error) => {
+          clearInterval(polling)
+          console.error(error)
+          process.exitCode = 1
+        })
+      }, 1000)
     }
     const before = usage(),
       times = []

@@ -35,10 +35,16 @@ export async function launchChrome(
       const exited = () => fail(new Error('Virtual display exited before becoming ready'))
       const ready = (chunk: Buffer) => {
         received += chunk.toString()
-        if (received.length > 32) return fail(new Error('Invalid virtual display response'))
+        if (received.length > 32) {
+          fail(new Error('Invalid virtual display response'))
+          return
+        }
         if (!received.includes('\n')) return
         const value = received.trim()
-        if (!/^\d+$/.test(value)) return fail(new Error('Invalid virtual display number'))
+        if (!/^\d+$/.test(value)) {
+          fail(new Error('Invalid virtual display number'))
+          return
+        }
         cleanup()
         resolve(value)
       }
