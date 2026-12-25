@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM rust:1.100.1-alpine3.25@sha256:f587195ee282d37eb3c3e28484e447e299e2ff1d397b88c97aa9aa69b2f79910 AS cli-dependencies
-ENV RUSTUP_TOOLCHAIN=1.100.1
+FROM rust:1.100.1-alpine3.25@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS cli-dependencies
+ENV RUSTUP_TOOLCHAIN=1.101.0
+RUN rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 WORKDIR /workspace/cli
 COPY cli/Cargo.toml cli/Cargo.lock cli/rust-toolchain.toml ./
 RUN cargo fetch --locked
@@ -17,7 +18,7 @@ RUN --network=none cargo build --locked --offline --release
 FROM scratch AS cli-artifact
 COPY --from=cli-build /workspace/cli/target/release/chromler /chromler
 
-FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS dependencies
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS dependencies
 
 ENV PUPPETEER_SKIP_DOWNLOAD=true
 WORKDIR /app
@@ -34,7 +35,7 @@ RUN pnpm build
 FROM build AS production-dependencies
 RUN pnpm prune --prod --ignore-scripts
 
-FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS browser
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS browser
 RUN apt-get update \
     && apt-get install -y --no-install-recommends chromium ca-certificates fonts-liberation tini unzip xvfb \
     && rm -rf /var/lib/apt/lists/*

@@ -66,7 +66,7 @@ export async function checkBrowserCompatibility(
       let session: Awaited<ReturnType<typeof createChromlerSession>> | undefined
       const abort = () => {
         rawBrowser?.process()?.kill('SIGKILL')
-        void session?.close().catch(() => undefined)
+        if (session) session.close().catch(() => undefined)
       }
       signal.addEventListener('abort', abort, { once: true })
       try {

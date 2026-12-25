@@ -848,12 +848,17 @@ await test('an unconfigured transient response with a stalled body can still ret
     t,
     (_req, res) => {
       if (++requests === 1) res.writeHead(503, { 'Content-Type': 'text/html' }).flushHeaders()
-      else res.end('<main>Ready</main>')
+      else res.writeHead(200, { 'Content-Type': 'text/html' }).end('<main>Ready</main>')
     },
     { navigationTimeoutMs: 1000, maxNavigationAttempts: 2 },
   )
-  assert.equal((await f.request('/transient', undefined, [])).status, 200)
+  await waitForFixtureBrowser(f.worker)
+  const response = await f.request('/transient', undefined, [])
+  const body = (await response.json()) as { content: string; status: number }
+  assert.equal(response.status, 200, JSON.stringify(body))
+  assert.equal(body.status, 200)
   assert.equal(requests, 2)
+  assert.match(body.content, /<main>Ready<\/main>/)
 })
 
 await test('Retry-After on a stalled error document survives the navigation timeout', { timeout: 10000 }, async (t) => {
