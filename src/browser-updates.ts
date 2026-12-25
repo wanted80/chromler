@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
 import { mkdir, readFile, rename, rm, access, readdir, realpath, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { promisify } from 'node:util'
 import { writeAtomic } from './atomic-state.ts'
@@ -326,7 +327,7 @@ export class BrowserUpdates {
     try {
       const download = await this.read(url, signal)
       if (!download.body) throw new Error('Chrome archive is empty')
-      await pipeline(download.body, createWriteStream(archive, { mode: 0o600 }), { signal })
+      await pipeline(Readable.fromWeb(download.body), createWriteStream(archive, { mode: 0o600 }), { signal })
       const listing = await run('unzip', ['-Z1', archive], { signal, maxBuffer: 4 * 1024 * 1024 })
       if (listing.stdout.split('\n').some((name) => name.startsWith('/') || name.split('/').includes('..')))
         throw new Error('Invalid Chrome archive paths')

@@ -33,12 +33,34 @@ await test('ordinary pages mentioning CAPTCHA do not become false challenges', (
 await test('selectors must match elements in the response document', () => {
   const html = '<main><p data-item="42">Item</p></main>'
   validatePageContent(html, 'https://example.test', 'main > p[data-item="42"]:first-child')
+  validatePageContent(html, 'https://example.test', 'main > p:contains("Item")')
   for (const selector of ['section', '<section>', '<main></main>', '[']) {
     assert.throws(
       () => validatePageContent(html, 'https://example.test', selector),
       (error: unknown) => error instanceof CrawlContentError && error.code === 'CONTENT_MISMATCH',
     )
   }
+})
+
+await test('a selector cannot match elements found only inside noscript', () => {
+  const html = '<main>Catalog</main><noscript><div id="results">Static page</div></noscript>'
+  assert.throws(
+    () => validatePageContent(html, 'https://example.test', '#results'),
+    (error: unknown) => error instanceof CrawlContentError && error.code === 'CONTENT_MISMATCH',
+  )
+})
+
+await test('a noscript heading cannot turn a valid page into a challenge', () => {
+  const html = '<noscript><h1>Access denied</h1></noscript><main><h1>Catalog</h1></main>'
+  validatePageContent(html, 'https://example.test', 'main')
+})
+
+await test('a noscript heading cannot hide an access denial', () => {
+  const html = '<noscript><h1>Welcome</h1></noscript><h1>Access denied</h1>'
+  assert.throws(
+    () => validatePageContent(html, 'https://example.test'),
+    (error: unknown) => error instanceof CrawlContentError && error.code === 'SITE_CHALLENGE',
+  )
 })
 
 await test('validation reads inert, isolated HTML documents with full document selectors', () => {
