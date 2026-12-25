@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM rust:1.100.1-alpine3.25@sha256:f587195ee282d37eb3c3e28484e447e299e2ff1d397b88c97aa9aa69b2f79910 AS cli-dependencies
-ENV RUSTUP_TOOLCHAIN=1.100.1
+FROM rust:1.100.1-alpine3.25@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS cli-dependencies
+ENV RUSTUP_TOOLCHAIN=1.101.0
+RUN rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 WORKDIR /workspace/cli
 COPY cli/Cargo.toml cli/Cargo.lock cli/rust-toolchain.toml ./
 RUN cargo fetch --locked
