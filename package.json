@@ -26,11 +26,12 @@
     },
     "packageManager": "pnpm@12.29.0",
     "dependencies": {
-        "cheerio": "^1.2.0",
         "jsonc-parser": "^3.3.1",
+        "jsdom": "^31.3.0",
         "puppeteer": "^26.1.0"
     },
     "devDependencies": {
+        "@types/jsdom": "^30.0.0",
         "@types/node": "^26.6.12",
         "oxfmt": "^0.82.0",
         "oxlint": "^1.97.0",

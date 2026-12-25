@@ -1,4 +1,4 @@
-import { load } from 'cheerio'
+import { parseHtml } from './internal/html.ts'
 
 export class CrawlContentError extends Error {
   constructor(
@@ -20,13 +20,16 @@ export function validatePageContent(
   expectedSelector?: string,
   retryAfterMs: number | null = null,
 ): void {
-  const $ = load(html)
-  const title = $('title').text().trim()
-  const heading = $('h1').first().text().trim()
+  const doc = parseHtml(html)
+  const title = Array.from(doc.querySelectorAll('title'), (element) => element.textContent)
+    .join('')
+    .trim()
+  const heading = doc.querySelector('h1')?.textContent.trim() ?? ''
   const denialHeading =
     /^(access denied|just a moment(?:\.\.\.)?|attention required!?|verify (?:that )?you are human|robot or human\??|pardon our interruption|request (?:blocked|rejected))$/i
-  const explicitChallenge =
-    $('#challenge-form, #cf-challenge-running, #px-captcha, form[action*="/cdn-cgi/challenge-platform/"]').length > 0
+  const explicitChallenge = doc.querySelector(
+    '#challenge-form, #cf-challenge-running, #px-captcha, form[action*="/cdn-cgi/challenge-platform/"]',
+  )
   if (denialHeading.test(title) || denialHeading.test(heading) || explicitChallenge) {
     throw new CrawlContentError(
       'SITE_CHALLENGE',
@@ -38,7 +41,7 @@ export function validatePageContent(
   if (expectedSelector) {
     let matched: boolean
     try {
-      matched = $.root().find(expectedSelector).length > 0
+      matched = doc.querySelector(expectedSelector) !== null
     } catch {
       throw new CrawlContentError('CONTENT_MISMATCH', url, 'The expected content selector is invalid', retryAfterMs)
     }

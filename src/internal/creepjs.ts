@@ -1,4 +1,4 @@
-import { load, type CheerioAPI } from 'cheerio'
+import { parseHtml } from './html.ts'
 
 export type CreepjsCheckStatus = 'failed' | 'info' | 'passed'
 export type CreepjsCheckOverallResult = 'FAIL' | 'PASS' | 'INCOMPLETE'
@@ -153,11 +153,11 @@ function normalizeWhitespace(value: string): string {
     .trim()
 }
 
-function getNormalizedElementText(element: ReturnType<CheerioAPI>): string {
-  const clone = element.clone()
-  clone.find('br').replaceWith(' ')
-  clone.find(NOISY_SELECTOR).remove()
-  return normalizeWhitespace(clone.text())
+function getNormalizedElementText(element: Element): string {
+  const clone = element.cloneNode(true) as Element
+  for (const br of clone.querySelectorAll('br')) br.replaceWith(' ')
+  for (const noise of clone.querySelectorAll(NOISY_SELECTOR)) noise.remove()
+  return normalizeWhitespace(clone.textContent)
 }
 
 function splitLabelAndValue(value: string): {
@@ -255,12 +255,12 @@ function getDashboardRowStatus(value: string): CreepjsCheckStatus {
   return hasMeaningfulDashboardValue(value) ? 'info' : 'failed'
 }
 
-function getSemanticStatus(element: ReturnType<CheerioAPI>): CreepjsCheckStatus | null {
+function getSemanticStatus(element: Element): CreepjsCheckStatus | null {
   const text = getNormalizedElementText(element).toLowerCase()
 
   if (
-    element.is('.fail, .failed, .fake, .bold-fail, .erratic') ||
-    element.find('.fail, .failed, .fake, .bold-fail, .erratic').length > 0
+    element.matches('.fail, .failed, .fake, .bold-fail, .erratic') ||
+    element.querySelector('.fail, .failed, .fake, .bold-fail, .erratic')
   ) {
     return 'failed'
   }
@@ -269,64 +269,55 @@ function getSemanticStatus(element: ReturnType<CheerioAPI>): CreepjsCheckStatus 
     return 'failed'
   }
 
-  if (element.is('.pass, .passed') || element.find('.pass, .passed').length > 0 || /^(✔|pass|passed)\b/u.test(text)) {
+  if (
+    element.matches('.pass, .passed') ||
+    element.querySelector('.pass, .passed') ||
+    /^(✔|pass|passed)\b/u.test(text)
+  ) {
     return 'passed'
   }
 
   return null
 }
 
-function getStrongSectionSummary($: CheerioAPI, label: string): string | null {
-  const strong = $('strong')
-    .filter((_index, element) => normalizeWhitespace($(element).text()) === label)
-    .first()
+function getStrongSectionSummary(doc: Document, label: string): string | null {
+  const strong = Array.from(doc.querySelectorAll('strong')).find(
+    (element) => normalizeWhitespace(element.textContent) === label,
+  )
+  const source = strong?.closest('.relative, .col-six, .col-four, .col-twelve') ?? strong?.parentElement
+  if (!source) return null
 
-  if (strong.length === 0) {
-    return null
-  }
-
-  const container = strong.closest('.relative, .col-six, .col-four, .col-twelve').first()
-  const source = container.length > 0 ? container : strong.parent()
   const summaryLines: string[] = []
-
-  source.children().each((_index, element) => {
-    const child = $(element)
-
-    if (child.is('strong, style, script, span.hash, span.aside-note')) {
-      return
-    }
-
+  for (const child of source.children) {
+    if (child.matches('strong, style, script, span.hash, span.aside-note')) continue
     const text = getNormalizedElementText(child)
-
-    if (!text || text === label || /^[\da-f]{8}$/i.test(text) || /^[\d.]+\s*ms$/i.test(text)) {
-      return
-    }
-
+    if (!text || text === label || /^[\da-f]{8}$/i.test(text) || /^[\d.]+\s*ms$/i.test(text)) continue
     summaryLines.push(text)
-  })
+  }
 
   return summaryLines.slice(0, 4).join(' | ') || null
 }
 
-function extractDashboardSection($: CheerioAPI, target: CreepjsCheckTarget): CreepjsCheckSection {
+function extractDashboardSection(doc: Document, target: CreepjsCheckTarget): CreepjsCheckSection {
   const rows: CreepjsCheckRow[] = []
-  const fingerprintText = normalizeWhitespace($('#fingerprint-data .fingerprint-header .ellipsis-all').first().text())
-  const fingerprintId = fingerprintText.replace(/^FP ID:\s*/i, '').replace(/\s+/g, '')
-  const fuzzyFingerprint = normalizeWhitespace($('#fuzzy-fingerprint .fuzzy-fp').first().text()).replace(
-    /^Fuzzy:\s*/i,
-    '',
+  const fingerprintText = normalizeWhitespace(
+    doc.querySelector('#fingerprint-data .fingerprint-header .ellipsis-all')?.textContent ?? '',
   )
+  const fingerprintId = fingerprintText.replace(/^FP ID:\s*/i, '').replace(/\s+/g, '')
+  const fuzzyFingerprint = normalizeWhitespace(
+    doc.querySelector('#fuzzy-fingerprint .fuzzy-fp')?.textContent ?? '',
+  ).replace(/^Fuzzy:\s*/i, '')
 
   rows.push(createRow('FP ID', getDashboardRowStatus(fingerprintId), fingerprintId || 'not detected'))
   rows.push(createRow('Fuzzy fingerprint', getDashboardRowStatus(fuzzyFingerprint), fuzzyFingerprint || 'not detected'))
 
   for (const label of ['Headless', 'Resistance', 'WebGL', 'Status']) {
-    const summary = getStrongSectionSummary($, label)
+    const summary = getStrongSectionSummary(doc, label)
     rows.push(createRow(label, getDashboardRowStatus(summary ?? ''), summary ?? 'not detected'))
   }
 
   for (const label of ['Timezone', 'Intl']) {
-    const summary = getStrongSectionSummary($, label)
+    const summary = getStrongSectionSummary(doc, label)
 
     if (summary) {
       rows.push(createRow(label, getDashboardRowStatus(summary), summary))
@@ -345,62 +336,49 @@ function extractDashboardSection($: CheerioAPI, target: CreepjsCheckTarget): Cre
   }
 }
 
-function hasFailureHighlight(element: ReturnType<CheerioAPI>): boolean {
-  const style = element.attr('style')?.toLowerCase() ?? ''
+function hasFailureHighlight(element: Element): boolean {
+  const style = element.getAttribute('style')?.toLowerCase() ?? ''
   return style.includes('#ca656e')
 }
 
-function hasFailureMarker(element: ReturnType<CheerioAPI>): boolean {
+function hasFailureMarker(element: Element): boolean {
   return (
     getSemanticStatus(element) === 'failed' ||
     hasFailureHighlight(element) ||
-    element.find('[style*="#ca656e"]').length > 0
+    element.querySelector('[style*="#ca656e"]') !== null
   )
 }
 
-function extractWorkersSection($: CheerioAPI, target: CreepjsCheckTarget): CreepjsCheckSection {
+function extractWorkersSection(doc: Document, target: CreepjsCheckTarget): CreepjsCheckSection {
   const rows: CreepjsCheckRow[] = []
 
-  $('#fingerprint-data > .flex-grid.relative > div').each((_index, element) => {
-    const container = $(element)
-    const name = normalizeWhitespace(container.children('strong').first().text())
-
-    if (!name) {
-      return
-    }
+  for (const container of doc.querySelectorAll('#fingerprint-data > .flex-grid.relative > div')) {
+    const name = normalizeWhitespace(container.querySelector(':scope > strong')?.textContent ?? '')
+    if (!name) continue
 
     if (name === 'Window') {
-      const baselineSummary = container
-        .find('> div')
-        .map((_rowIndex, rowElement) => splitLabelAndValue(getNormalizedElementText($(rowElement))))
-        .get()
+      const baselineSummary = Array.from(container.querySelectorAll(':scope > div'), (element) =>
+        splitLabelAndValue(getNormalizedElementText(element)),
+      )
         .filter((row) => row.label === 'platform' || row.label === 'gpu' || row.label === 'tz' || row.label === 'langs')
         .map((row) => `${row.label}: ${row.value}`)
         .slice(0, 4)
         .join(' | ')
 
       rows.push(createRow(name, 'info', baselineSummary || 'not detected'))
-      return
+      continue
     }
 
-    if (!container.find('.worker > div').length) {
+    const metrics = container.querySelectorAll('.worker > div')
+    if (!metrics.length) {
       rows.push(createRow(name, 'info', 'not detected'))
-      return
+      continue
     }
 
-    const mismatchLabels = container
-      .find('.worker > div')
-      .map((_rowIndex, rowElement) => {
-        const row = $(rowElement)
-
-        if (!hasFailureMarker(row)) {
-          return null
-        }
-
-        return splitLabelAndValue(getNormalizedElementText(row)).label
-      })
-      .get()
-      .filter((label): label is string => Boolean(label))
+    const mismatchLabels = Array.from(metrics)
+      .filter(hasFailureMarker)
+      .map((row) => splitLabelAndValue(getNormalizedElementText(row)).label)
+      .filter(Boolean)
 
     const uniqueMismatchLabels = [...new Set(mismatchLabels)]
     rows.push(
@@ -412,7 +390,7 @@ function extractWorkersSection($: CheerioAPI, target: CreepjsCheckTarget): Creep
           : 'No highlighted mismatches',
       ),
     )
-  })
+  }
 
   if (rows.length === 0) {
     throw new Error('Could not extract any CreepJS worker rows from the rendered HTML')
@@ -426,15 +404,15 @@ function extractWorkersSection($: CheerioAPI, target: CreepjsCheckTarget): Creep
   }
 }
 
-function extractIframesSection($: CheerioAPI, target: CreepjsCheckTarget): CreepjsCheckSection {
-  const statusNode = $('#fingerprint-data .test-output .pass, #fingerprint-data .test-output .fail').first()
+function extractIframesSection(doc: Document, target: CreepjsCheckTarget): CreepjsCheckSection {
+  const statusNode = doc.querySelector('#fingerprint-data .test-output .pass, #fingerprint-data .test-output .fail')
 
-  if (statusNode.length === 0) {
+  if (!statusNode) {
     throw new Error('Could not extract the CreepJS iframe test status from the rendered HTML')
   }
 
-  const contextCount = $('#fingerprint-data tbody tr').length
-  const undefinedCellCount = $('#fingerprint-data td.undefined').length
+  const contextCount = doc.querySelectorAll('#fingerprint-data tbody tr').length
+  const undefinedCellCount = doc.querySelectorAll('#fingerprint-data td.undefined').length
 
   return {
     kind: target.kind,
@@ -442,9 +420,9 @@ function extractIframesSection($: CheerioAPI, target: CreepjsCheckTarget): Creep
     rows: [
       createRow(
         'Iframe consistency',
-        statusNode.hasClass('fail') ? 'failed' : 'passed',
-        normalizeWhitespace(statusNode.text().replace(/^✔\s*/u, '').replace(/^✖\s*/u, '')) ||
-          (statusNode.hasClass('fail') ? 'failed' : 'passed'),
+        statusNode.classList.contains('fail') ? 'failed' : 'passed',
+        normalizeWhitespace(statusNode.textContent.replace(/^✔\s*/u, '').replace(/^✖\s*/u, '')) ||
+          (statusNode.classList.contains('fail') ? 'failed' : 'passed'),
       ),
       createRow('Contexts inspected', 'info', `${contextCount} row(s), ${undefinedCellCount} undefined cell(s)`),
     ],
@@ -452,21 +430,13 @@ function extractIframesSection($: CheerioAPI, target: CreepjsCheckTarget): Creep
   }
 }
 
-function extractFontsSection($: CheerioAPI, target: CreepjsCheckTarget): CreepjsCheckSection {
-  const rows = $('#fingerprint-data .col-six.relative')
-    .map((_index, element) => {
-      const container = $(element)
-      const name = normalizeWhitespace(container.children('strong').first().text())
-      const firstMetric = container.children('.relative').first()
-
-      if (!name || firstMetric.length === 0) {
-        return null
-      }
-
-      return createRow(name, 'info', getNormalizedElementText(firstMetric))
-    })
-    .get()
-    .filter((row): row is CreepjsCheckRow => Boolean(row))
+function extractFontsSection(doc: Document, target: CreepjsCheckTarget): CreepjsCheckSection {
+  const rows: CreepjsCheckRow[] = []
+  for (const container of doc.querySelectorAll('#fingerprint-data .col-six.relative')) {
+    const name = normalizeWhitespace(container.querySelector(':scope > strong')?.textContent ?? '')
+    const firstMetric = container.querySelector(':scope > .relative')
+    if (name && firstMetric) rows.push(createRow(name, 'info', getNormalizedElementText(firstMetric)))
+  }
 
   if (rows.length === 0) {
     throw new Error('Could not extract any CreepJS font summary rows from the rendered HTML')
@@ -480,36 +450,21 @@ function extractFontsSection($: CheerioAPI, target: CreepjsCheckTarget): Creepjs
   }
 }
 
-function extractTimezoneSection($: CheerioAPI, target: CreepjsCheckTarget): CreepjsCheckSection {
+function extractTimezoneSection(doc: Document, target: CreepjsCheckTarget): CreepjsCheckSection {
   const rows: CreepjsCheckRow[] = []
-  const seenParents = new Set<unknown>()
-
-  $('#fingerprint-data .pass, #fingerprint-data .fail, #fingerprint-data .warn, #fingerprint-data .erratic').each(
-    (_index, element) => {
-      const statusMarker = $(element)
-      const parent = statusMarker.parent()
-      const parentNode = parent.get(0)
-
-      if (!parentNode || seenParents.has(parentNode)) {
-        return
-      }
-
-      seenParents.add(parentNode)
-
-      const { label, value } = splitLabelAndValue(getNormalizedElementText(parent))
-      rows.push(
-        createRow(
-          label,
-          statusMarker.hasClass('pass')
-            ? 'passed'
-            : statusMarker.hasClass('fail') || statusMarker.hasClass('erratic')
-              ? 'failed'
-              : 'info',
-          value,
-        ),
-      )
-    },
+  const seenParents = new Set<Element>()
+  const markers = doc.querySelectorAll(
+    '#fingerprint-data .pass, #fingerprint-data .fail, #fingerprint-data .warn, #fingerprint-data .erratic',
   )
+  for (const marker of markers) {
+    const parent = marker.parentElement
+    if (!parent || seenParents.has(parent)) continue
+
+    seenParents.add(parent)
+    const { label, value } = splitLabelAndValue(getNormalizedElementText(parent))
+    const status = marker.classList.contains('pass') ? 'passed' : marker.matches('.fail, .erratic') ? 'failed' : 'info'
+    rows.push(createRow(label, status, value))
+  }
 
   if (rows.length === 0) {
     throw new Error('Could not extract any CreepJS timezone rows from the rendered HTML')
@@ -523,19 +478,19 @@ function extractTimezoneSection($: CheerioAPI, target: CreepjsCheckTarget): Cree
   }
 }
 
-function extractWindowSection($: CheerioAPI, target: CreepjsCheckTarget): CreepjsCheckSection {
+function extractWindowSection(doc: Document, target: CreepjsCheckTarget): CreepjsCheckSection {
   const rows: CreepjsCheckRow[] = []
-  const reportedUserAgentNode = $('#fingerprint-data div')
-    .filter((_index, element) => normalizeWhitespace($(element).text()).startsWith('reported user agent:'))
-    .last()
-  const guessNode = $('#fingerprint-data .block-text').first()
+  const reportedUserAgentNode = Array.from(doc.querySelectorAll('#fingerprint-data div')).findLast((element) =>
+    normalizeWhitespace(element.textContent).startsWith('reported user agent:'),
+  )
+  const guessNode = doc.querySelector('#fingerprint-data .block-text')
 
-  if (reportedUserAgentNode.length > 0) {
+  if (reportedUserAgentNode) {
     const { label, value } = splitLabelAndValue(getNormalizedElementText(reportedUserAgentNode))
     rows.push(createRow(label, 'info', value))
   }
 
-  if (guessNode.length > 0) {
+  if (guessNode) {
     rows.push(createRow('Our guess', 'info', getNormalizedElementText(guessNode)))
   }
 
@@ -551,25 +506,17 @@ function extractWindowSection($: CheerioAPI, target: CreepjsCheckTarget): Creepj
   }
 }
 
-function extractScreenSection($: CheerioAPI, target: CreepjsCheckTarget): CreepjsCheckSection {
-  const rows = $('#fingerprint-data .col-six.relative > div')
-    .map((_index, element) => {
-      const row = $(element)
-      const text = getNormalizedElementText(row)
+function extractScreenSection(doc: Document, target: CreepjsCheckTarget): CreepjsCheckSection {
+  const rows: CreepjsCheckRow[] = []
+  for (const row of doc.querySelectorAll('#fingerprint-data .col-six.relative > div')) {
+    const text = getNormalizedElementText(row)
+    if (!text.includes(':')) continue
 
-      if (!text || !text.includes(':')) {
-        return null
-      }
-
-      const { label, value } = splitLabelAndValue(text)
-      return createRow(
-        label,
-        getSemanticStatus(row) === 'failed' || hasFailureHighlight(row) ? 'failed' : 'info',
-        value,
-      )
-    })
-    .get()
-    .filter((row): row is CreepjsCheckRow => Boolean(row))
+    const { label, value } = splitLabelAndValue(text)
+    rows.push(
+      createRow(label, getSemanticStatus(row) === 'failed' || hasFailureHighlight(row) ? 'failed' : 'info', value),
+    )
+  }
 
   if (rows.length === 0) {
     throw new Error('Could not extract any CreepJS screen rows from the rendered HTML')
@@ -584,23 +531,23 @@ function extractScreenSection($: CheerioAPI, target: CreepjsCheckTarget): Creepj
 }
 
 function extractSectionFromPage(target: CreepjsCheckTarget, html: string): CreepjsCheckSection {
-  const $ = load(html)
+  const doc = parseHtml(html)
 
   switch (target.key) {
     case 'dashboard':
-      return extractDashboardSection($, target)
+      return extractDashboardSection(doc, target)
     case 'workers':
-      return extractWorkersSection($, target)
+      return extractWorkersSection(doc, target)
     case 'iframes':
-      return extractIframesSection($, target)
+      return extractIframesSection(doc, target)
     case 'fonts':
-      return extractFontsSection($, target)
+      return extractFontsSection(doc, target)
     case 'timezone':
-      return extractTimezoneSection($, target)
+      return extractTimezoneSection(doc, target)
     case 'window':
-      return extractWindowSection($, target)
+      return extractWindowSection(doc, target)
     case 'screen':
-      return extractScreenSection($, target)
+      return extractScreenSection(doc, target)
     default:
       throw new Error('Unknown diagnostic section')
   }

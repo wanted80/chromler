@@ -100,7 +100,7 @@ function applySharedRuntimeEvasions(browserRuntimeProfile: BrowserRuntimeEvasion
   {
     const navigatorObject = browserGlobal.navigator
     const prototype = Object.getPrototypeOf(navigatorObject) as object
-    const isChildFrame = 'document' in browserGlobal && Reflect.get(browserGlobal, 'top') !== browserGlobal
+    const isChildFrame = 'document' in browserGlobal && !Object.is(browserGlobal.top, browserGlobal)
     const values: Record<string, unknown> = {
       appVersion: browserRuntimeProfile.userAgent.appVersion,
       language: browserRuntimeProfile.navigator.language,

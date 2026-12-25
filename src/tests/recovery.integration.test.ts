@@ -825,7 +825,7 @@ await test(
     const paths = ['/success', '/success-image', '/denial', '/image-gzip', '/gzip-length', '/start']
     for (const path of paths) {
       const response = await f.request(path)
-      const body = await response.json()
+      const body: unknown = await response.json()
       assert.equal(response.status, 422, JSON.stringify(body))
       assert.partialDeepStrictEqual(body, {
         error: {

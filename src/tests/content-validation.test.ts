@@ -40,3 +40,30 @@ await test('selectors must match elements in the response document', () => {
     )
   }
 })
+
+await test('validation reads inert, isolated HTML documents with full document selectors', () => {
+  const url = 'https://example.test'
+  validatePageContent(
+    '<!doctype html><title>Catalog</title><main id="first">Ready</main>' +
+      '<script>document.querySelector("main").remove()</script>',
+    url,
+    'html > body > main#first',
+  )
+  assert.throws(
+    () => validatePageContent('<main>Next page</main>', url, '#first', 1500),
+    (error: unknown) =>
+      error instanceof CrawlContentError && error.code === 'CONTENT_MISMATCH' && error.retryAfterMs === 1500,
+  )
+})
+
+await test('a challenge takes precedence over a valid content selector', () => {
+  assert.throws(
+    () =>
+      validatePageContent(
+        '<form action="/cdn-cgi/challenge-platform/run"></form><main></main>',
+        'https://example.test',
+        'main',
+      ),
+    (error: unknown) => error instanceof CrawlContentError && error.code === 'SITE_CHALLENGE',
+  )
+})

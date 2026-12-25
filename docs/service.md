@@ -112,7 +112,9 @@ the total deadline interrupts an active attempt, the 504 includes its phase, ela
 main-document status observed by that instant. Other failed attempts include browser cleanup time.
 The phases distinguish navigation through `DOMContentLoaded`, streaming an
 image response body, reading rendered HTML, DOM and network-idle waits, and final content validation.
-`expectedSelector` is checked against the captured HTML during validation.
+`expectedSelector` uses standard CSS selectors against a detached copy of the captured HTML.
+Validation runs no page scripts and fetches no resources. Use `:first-child` or `:nth-child()`
+for positional matches. Cheerio-specific extensions such as `:contains()` are unsupported.
 
 The API HTTP status describes the outcome of the request. `upstreamStatus` and `upstreamStatusText` describe
 the main-document response actually received, including a successful HTTP 200 if later HTML extraction
