@@ -28,6 +28,24 @@ country. It also replaces a browser that fails to create a context or page, or w
 fails and leaves the page open. A replacement launch for a request counts toward its browser attempt
 limit, including a launch that times out before a page opens. Site cooldowns also apply to retries.
 
+### Timing a successful crawl
+
+To investigate a slow HTTP 200, read `GET /status` before the next crawl succeeds.
+`workerVersion` identifies the running Chromler version. `lastSuccessfulCrawl` is null until a successful
+`POST /crawl`, then shows the latest success until the next one or a worker restart. The worker keeps
+this summary in memory with no URL, Ray ID or response body.
+
+| Field            | What it measures                                                                                                                                           |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `finishedAt`     | Completion time in Unix milliseconds, for matching a client log                                                                                            |
+| `elapsedMs`      | Total time from acceptance through the successful attempt                                                                                                  |
+| `waitingMs`      | Time in the queue before and between attempts, including pacing, cooldowns and recovery                                                                    |
+| `headersMs`      | When available, time from the final navigation request through its main response headers, including redirects and excluding body download and local replay |
+| `upstreamStatus` | Final upstream HTTP status                                                                                                                                 |
+| `failedAttempts` | Up to 16 preceding failures with phase, duration, and any upstream status and retry delay                                                                  |
+
+### Crawl requests
+
 | Request field        | Validation and purpose                                                                                                                                                                        |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `url`                | Required HTTPS URL within `allowedOrigins`, at most 8192 characters                                                                                                                           |
@@ -146,7 +164,7 @@ includes the `browser-readiness` phase and the most recent startup exception whe
 
 A failed request can include `error.failedAttempts`, with up to the 16 most recent failed runs in
 chronological order. Each entry reports `phase`, `elapsedMs`, and, when available, the attempt's
-own `upstreamStatus` and `cfRay`. Active diagnostics also include the Ray ID in the failed outcome.
+own `upstreamStatus`, `retryAfterMs` and `cfRay`. Active diagnostics also include the Ray ID in the failed outcome.
 Elapsed time starts at the attempt's VPN check and excludes queue and between-attempt waits. When
 the total deadline interrupts an active attempt, the 504 includes its phase, elapsed time, and any
 main-document status observed by that instant. Other failed attempts include browser cleanup time.

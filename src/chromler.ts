@@ -1027,6 +1027,7 @@ async function crawlPage(
     }
     validatePageContent(content, document.url, options.expectedSelector, finalRetryAfter)
     signal.throwIfAborted()
+    progress.headersMs = document.headersMs
     return {
       browserFingerprintProfile: profile,
       browserRuntimeInfo: runtime,

@@ -1,5 +1,6 @@
 export type CrawlProgress = {
   phase: string
+  headersMs?: number
   upstreamStatus?: number
   upstreamStatusText?: string
   cfRay?: string
