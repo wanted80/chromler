@@ -659,17 +659,19 @@ export async function createWorker(options: WorkerOptions) {
           await beginRecovery(undefined, lastExitIp)
           return
         }
+        const retryAt =
+          Date.now() +
+          Math.max(
+            options.browser?.retryDelayMs ?? browserTimingDefaults.retryDelayMs,
+            error instanceof CrawlHttpError ? (error.retryAfterMs ?? 0) : 0,
+          )
         if (
           entry.attempts < timing.maxNavigationAttempts &&
+          (!(error instanceof CrawlHttpError) || retryAt < entry.deadline) &&
           canRetry(error, options.browser?.maxRetryDelayMs) &&
           !(error instanceof CrawlHttpError && entry.job.extraBlockStatuses.has(error.status))
         ) {
-          entry.waitUntil =
-            Date.now() +
-            Math.max(
-              options.browser?.retryDelayMs ?? browserTimingDefaults.retryDelayMs,
-              error instanceof CrawlHttpError ? (error.retryAfterMs ?? 0) : 0,
-            )
+          entry.waitUntil = retryAt
           queueAgain(entry)
           return
         }

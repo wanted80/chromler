@@ -18,7 +18,7 @@ export const browserTimingDefaults = {
   documentTimeoutMs: 10000,
   networkIdleTimeMs: 500,
   retryDelayMs: 1000,
-  maxRetryDelayMs: 30000,
+  maxRetryDelayMs: 120000,
 }
 
 export const verificationDefaults = {

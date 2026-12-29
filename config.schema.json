@@ -732,8 +732,8 @@
                         },
                         "maxRetryDelayMs": {
                             "type": "integer",
-                            "description": "Largest upstream Retry-After for which a transient HTTP error may be retried in the same crawl. A longer delay still applies to future jobs. Default is 30000 ms.",
-                            "default": 30000,
+                            "description": "Largest upstream Retry-After for which a transient HTTP error (500, 502, 503, 504 or 522) may be retried in the same crawl. A longer delay still applies to future jobs. Default is 120000 ms.",
+                            "default": 120000,
                             "minimum": 1,
                             "maximum": 2147483647
                         },

@@ -65,6 +65,12 @@ Chromium verifies completion using a temporary file in the container's private `
 Chromler removes the file after capture and supplies the verified bytes locally to the page.
 A truncated transfer returns `CONTENT_MISMATCH` and preserves any server cooldown.
 
+HTTP 500, 502, 503, 504 and 522 are eligible for ordinary retries unless the response is a
+challenge or its status is in `extraBlockStatuses`. A 522 by itself does not change the VPN.
+The worker waits for the full server delay. If it exceeds `chromler.browser.maxRetryDelayMs`,
+no attempts remain, or the delay cannot fit the remaining job budget, the worker returns the
+upstream error and keeps the site cooldown for later requests.
+
 A rejection stays associated with the exit verified for that attempt, even if a concurrent
 check observes a different exit during cleanup. A later request
 can authorize response-triggered recovery only through a matching response on that request.

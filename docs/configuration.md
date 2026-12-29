@@ -220,9 +220,14 @@ for that origin, with a timed stop (`originFailureCooldownMs`, default 24 hours)
 continue. Connection-only recovery and verification without tunnel changes do not consume origin budgets.
 An active stop survives changed limits or disabled rotation and expires without manual resume.
 
-Upstream `Retry-After` is never shortened. If it exceeds a request's total budget, that request ends
-with HTTP 504 `CRAWL_DEADLINE_EXCEEDED` while the cooldown stays persisted. Client disconnect closes
-its page; worker restart preserves policy but cannot preserve HTTP connections or the in-memory queue.
+The worker can retry HTTP 500, 502, 503, 504 and 522 within the original request's attempt limit
+and deadline. The default `chromler.browser.maxRetryDelayMs` is now 120000. If your configuration
+explicitly sets 30000, raise it to 120000 and run `chromler apply chromler` to allow a two-minute wait.
+
+If the server's `Retry-After` exceeds this limit or leaves no time for another attempt, the worker
+returns the upstream error and preserves the cooldown. Other jobs that reach their deadline while
+waiting for the cooldown receive HTTP 504 `CRAWL_DEADLINE_EXCEEDED`. Client disconnect closes
+the page. A worker restart preserves cooldowns but cannot preserve connections or queued requests.
 
 All tunable durations are in the generated reference. The schema rejects incompatible navigation,
 listener, reconnect/cycle and maintenance budgets. The HTTP request timeout limits body reception;

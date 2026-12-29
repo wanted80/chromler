@@ -340,9 +340,9 @@
       // Base delay before retrying a transient crawl failure. Site pacing and Retry-After can postpone the
       // next attempt. Must be at most maxRetryDelayMs. Default is 1000 ms.
       "retryDelayMs": 1000,
-      // Largest upstream Retry-After for which a transient HTTP error may be retried in the same crawl. A
-      // longer delay still applies to future jobs. Default is 30000 ms.
-      "maxRetryDelayMs": 30000,
+      // Largest upstream Retry-After for which a transient HTTP error (500, 502, 503, 504 or 522) may be
+      // retried in the same crawl. A longer delay still applies to future jobs. Default is 120000 ms.
+      "maxRetryDelayMs": 120000,
       // Run Chrome headless; boolean, default true. False starts real headed Chrome on a private Xvfb
       // display inside the container. Native profiles report the actual browser environment; headed mode
       // does not guarantee diagnostic acceptance. Restart worker after edits.
