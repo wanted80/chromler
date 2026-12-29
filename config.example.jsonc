@@ -204,6 +204,9 @@
     // Minimum cooldown after HTTP 429. The worker honors a longer Retry-After and persists the resulting
     // cooldown. Default is 60000 ms.
     "rateLimitCooldownMs": 60000,
+    // Minimum site cooldown after a browser challenge. The worker ends the challenged crawl and saves the
+    // longest applicable delay, including Retry-After and the HTTP 429 minimum. Default is 60000 ms.
+    "challengeCooldownMs": 60000,
     // Timeouts for the crawl API, private operator socket and worker shutdown. Recreate the worker after
     // edits.
     "http": {

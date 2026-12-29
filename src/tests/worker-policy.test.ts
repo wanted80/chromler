@@ -47,18 +47,40 @@ await test('site cooldowns survive worker restarts and expire without operator a
   }
 })
 
-await test('denials and challenges only pace later jobs when no server cooldown was supplied', async () => {
+await test('ordinary denials only pace later jobs when no server cooldown was supplied', async () => {
   for (const error of [
     undefined,
     httpError(403, '0'),
     httpError(406, '0'),
-    new CrawlContentError('SITE_CHALLENGE', 'https://example.test', 'Challenge'),
+    new CrawlContentError('CONTENT_MISMATCH', 'https://example.test', 'Invalid body'),
   ]) {
     const policy = new SitePolicy(undefined, 2000)
     await policy.record('https://example.test', error, { now: 1000000 })
     assert.equal(policy.assertAvailable('https://example.test', 1001000), 1000)
     assert.equal(policy.assertAvailable('https://example.test', 1002000), 0)
   }
+})
+
+await test('challenge cooldowns survive restarts, preserve longer delays and expire automatically', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'challenge-policy-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'policy.json')
+  const origin = 'https://challenge.test'
+  const challenge = (status: number, wait: number | null) =>
+    new CrawlContentError('SITE_CHALLENGE', origin, 'Challenge', wait, status)
+  const now = Date.now()
+  const policy = new SitePolicy(path, 0)
+  await policy.record(origin, challenge(403, null), { now })
+  assert.equal(policy.snapshot()[origin].reason, 'challenge')
+  const restarted = new SitePolicy(path, 0, 90000, 10000)
+  await restarted.load()
+  await restarted.record(origin, challenge(200, 5000), { now: now + 1000 })
+  assert.equal(restarted.waitMs(origin, now), 60000)
+  assert.equal(restarted.assertAvailable(origin, now + 60000), 0)
+  assert.equal(restarted.responseDelay(challenge(503, null)), 10000)
+  assert.equal(restarted.responseDelay(challenge(429, 30000)), 90000)
+  assert.equal(restarted.responseDelay(challenge(429, 120000)), 120000)
+  assert.equal(restarted.responseDelay(challenge(403, 120000)), 120000)
 })
 
 await test('Retry-After applies to denials and cannot shorten a saved cooldown', async () => {

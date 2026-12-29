@@ -8,6 +8,7 @@ export const requestDefaults = {
   schedulerIntervalMs: 100,
   queueFullRetryMs: 2000,
   rateLimitCooldownMs: 60000,
+  challengeCooldownMs: 60000,
 }
 
 export const browserTimingDefaults = {

@@ -57,10 +57,12 @@ deployment. Existing clients can keep sending this field and allow enough HTTP t
 crawl deadline. No hostname or HTTP status is hardcoded as a rotation trigger. Without this optional
 list, ordinary HTTP errors retain their existing classification and retry rules; 406 returns
 `UPSTREAM_HTTP_ERROR` without rotation. Built-in 403/429 handling and detected browser challenges end
-the current crawl. A challenge never starts recovery. A challenge with HTTP 429 retains the
-longer of the configured rate-limit cooldown and the server delay. If a denial body stalls,
+the current crawl. A challenge never starts recovery. It sets a temporary site cooldown of
+at least `chromler.challengeCooldownMs` (60 seconds by default). For HTTP 429 the rate-limit
+minimum also applies. The longest applicable delay wins, including the server's `Retry-After`.
+Other origins can keep working. If a denial body stalls,
 the worker keeps the received status, including during a later navigation initiated by the page.
-It never starts recovery from an incomplete response. For chunked or compressed documents,
+It never starts recovery from an incomplete response. For transfers without a comparable byte count,
 Chromium verifies completion using a temporary file in the container's private `/tmp` volume.
 Chromler removes the file after capture and supplies the verified bytes locally to the page.
 A truncated transfer returns `CONTENT_MISMATCH` and preserves any server cooldown.

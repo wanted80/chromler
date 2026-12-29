@@ -552,6 +552,7 @@ for (const denial of [403, 406, 'challenge'] as const) {
   await test(`${denial} ends one crawl while queued jobs and later cron requests continue`, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'worker-job-failure-'))
     let crawls = 0
+    const order: string[] = []
     let release!: () => void
     let started!: () => void
     const gate = new Promise<void>((resolve) => {
@@ -562,10 +563,13 @@ for (const denial of [403, 406, 'challenge'] as const) {
     })
     const options: Partial<WorkerOptions> = {
       statePath: join(directory, 'sites.json'),
+      challengeCooldownMs: 250,
+      schedulerIntervalMs: 5,
       createSession: async () => ({
         connected: () => true,
         close: async () => {},
         crawl: async (url) => {
+          order.push(url)
           if (++crawls === 1) {
             started()
             await gate
@@ -599,6 +603,10 @@ for (const denial of [403, 406, 'challenge'] as const) {
       assert.equal((await next).status, 200)
       assert.equal((await other).status, 200)
       assert.equal(crawls, 3)
+      if (denial === 'challenge') {
+        assert.equal(response.headers.get('retry-after'), '1')
+        assert.deepEqual(order, ['https://example.test/failed', 'https://other.test/next', 'https://example.test/next'])
+      }
       const status = (await (await current.request('/status')).json()) as {
         browserStarts: number
         completed: number

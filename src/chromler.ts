@@ -9,7 +9,7 @@ import { launchChrome } from './browser-launch.ts'
 
 import { navigateWithRetries, navigationFailure, parseRetryAfter, CrawlHttpError } from './navigation.ts'
 export { CrawlHttpError } from './navigation.ts'
-import { validatePageContent, type CrawlContentError } from './content-validation.ts'
+import { validatePageContent, CrawlContentError } from './content-validation.ts'
 export { CrawlContentError } from './content-validation.ts'
 import { type CrawlDiagnostics } from './diagnostics.ts'
 import { crawl, type WorkerCrawlOptions } from './worker-client.ts'
@@ -934,7 +934,12 @@ async function crawlPage(
       (error) => failure.abort(error),
       async (error) => {
         blockedResourceUrls.add(error.url)
-        if (error.retryAfterMs || error.status === 429) blockedResourceOrigins.add(new URL(error.url).origin)
+        if (
+          error.retryAfterMs ||
+          error.status === 429 ||
+          (error instanceof CrawlContentError && error.code === 'SITE_CHALLENGE')
+        )
+          blockedResourceOrigins.add(new URL(error.url).origin)
         await options.onResourceError?.(error)
       },
       progress,

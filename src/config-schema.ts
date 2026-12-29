@@ -263,6 +263,8 @@ export const configurationSchema: Schema & { $schema: string; $id: string } = {
               'Delay advertised in Retry-After when the worker rejects a request because its queue is full.',
             rateLimitCooldownMs:
               'Minimum cooldown after HTTP 429. The worker honors a longer Retry-After and persists the resulting cooldown.',
+            challengeCooldownMs:
+              'Minimum site cooldown after a browser challenge. The worker ends the challenged crawl and saves the longest applicable delay, including Retry-After and the HTTP 429 minimum.',
             navigationTimeoutMs: integer(
               'Default navigation timeout; integer milliseconds, default 45000, minimum 1000. Must not exceed maxRequestTimeoutMs. Each attempt is bounded by the remaining accepted crawl deadline. Restart worker.',
               requestDefaults.navigationTimeoutMs,

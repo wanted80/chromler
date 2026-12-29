@@ -447,6 +447,13 @@
                     "minimum": 1,
                     "maximum": 2147483647
                 },
+                "challengeCooldownMs": {
+                    "type": "integer",
+                    "description": "Minimum site cooldown after a browser challenge. The worker ends the challenged crawl and saves the longest applicable delay, including Retry-After and the HTTP 429 minimum. Default is 60000 ms.",
+                    "default": 60000,
+                    "minimum": 1,
+                    "maximum": 2147483647
+                },
                 "http": {
                     "type": "object",
                     "description": "Timeouts for the crawl API, private operator socket and worker shutdown. Recreate the worker after edits.",

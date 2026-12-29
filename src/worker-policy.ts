@@ -3,6 +3,7 @@ import { writeAtomic } from './atomic-state.ts'
 
 import { CrawlHttpError } from './navigation.ts'
 import { CrawlContentError } from './content-validation.ts'
+import { requestDefaults } from './operational-settings.ts'
 
 export class WorkerError extends Error {
   constructor(
@@ -19,10 +20,6 @@ export class WorkerError extends Error {
 
 /** Local provider evidence can lag behind a newly started tunnel. This never authorizes reselection. */
 export class VpnVerificationPending extends WorkerError {}
-
-export function responseDelay(error: CrawlHttpError | CrawlContentError, rateLimitCooldownMs: number): number | null {
-  return error.status === 429 ? Math.max(rateLimitCooldownMs, error.retryAfterMs ?? 0) : error.retryAfterMs
-}
 
 type SiteState = { retryAt: number; nextAt: number; reason: string }
 const EXHAUSTED = 'origin-recovery-exhausted'
@@ -43,8 +40,18 @@ export class SitePolicy {
   constructor(
     private readonly path?: string,
     private readonly spacingMs = 2000,
-    private readonly rateLimitCooldownMs = 60000,
+    private readonly rateLimitCooldownMs = requestDefaults.rateLimitCooldownMs,
+    private readonly challengeCooldownMs = requestDefaults.challengeCooldownMs,
   ) {}
+
+  /** Use the same delay for the caller and the persisted site deadline. */
+  responseDelay(error: CrawlHttpError | CrawlContentError): number | null {
+    let wait = error.retryAfterMs
+    if (error.status === 429) wait = Math.max(this.rateLimitCooldownMs, wait ?? 0)
+    if (error instanceof CrawlContentError && error.code === 'SITE_CHALLENGE')
+      wait = Math.max(this.challengeCooldownMs, wait ?? 0)
+    return wait
+  }
 
   async load(): Promise<void> {
     if (!this.path) return
@@ -123,10 +130,16 @@ export class SitePolicy {
     const state = this.states.get(origin) ?? { retryAt: 0, nextAt: 0, reason: '' }
     state.nextAt = Math.min(now + this.spacingMs, Number.MAX_SAFE_INTEGER)
     if (error instanceof CrawlHttpError || error instanceof CrawlContentError) {
-      const retryAfterMs = responseDelay(error, this.rateLimitCooldownMs)
+      const retryAfterMs = this.responseDelay(error)
       if (retryAfterMs) {
         const retryAt = Math.min(now + retryAfterMs, Number.MAX_SAFE_INTEGER)
-        extendCooldown(state, retryAt, error.status === 429 ? 'rate-limited' : 'server-cooldown', now)
+        const reason =
+          error.status === 429
+            ? 'rate-limited'
+            : error instanceof CrawlContentError && error.code === 'SITE_CHALLENGE'
+              ? 'challenge'
+              : 'server-cooldown'
+        extendCooldown(state, retryAt, reason, now)
       }
     }
     this.states.set(origin, state)
