@@ -3,9 +3,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { type HTTPResponse, type Page, TimeoutError } from 'puppeteer'
 
 import { CrawlContentError, validatePageContent } from './content-validation.ts'
+import { browserTimingDefaults } from './operational-settings.ts'
 
-const RETRYABLE_HTTP_STATUSES = new Set([500, 502, 503, 504])
-export const MAX_RETRY_DELAY_MS = 30000
+const RETRYABLE_HTTP_STATUSES = new Set([500, 502, 503, 504, 522])
+export const MAX_RETRY_DELAY_MS = browserTimingDefaults.maxRetryDelayMs
 
 export class CrawlHttpError extends Error {
   readonly status: number

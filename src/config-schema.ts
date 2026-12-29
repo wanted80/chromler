@@ -406,7 +406,7 @@ export const configurationSchema: Schema & { $schema: string; $id: string } = {
                 retryDelayMs:
                   'Base delay before retrying a transient crawl failure. Site pacing and Retry-After can postpone the next attempt. Must be at most maxRetryDelayMs.',
                 maxRetryDelayMs:
-                  'Largest upstream Retry-After for which a transient HTTP error may be retried in the same crawl. A longer delay still applies to future jobs.',
+                  'Largest upstream Retry-After for which a transient HTTP error (500, 502, 503, 504 or 522) may be retried in the same crawl. A longer delay still applies to future jobs.',
                 documentTimeoutMs: integer(
                   'Maximum time for each HTML read and the optional document-complete wait; integer milliseconds, default 10000. A stalled HTML read fails the attempt so the worker can retry within its existing limits. The document-complete wait remains optional. Bounded by the remaining crawl deadline. Restart worker after edits.',
                   browserTimingDefaults.documentTimeoutMs,

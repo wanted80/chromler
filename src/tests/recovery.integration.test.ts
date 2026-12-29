@@ -842,6 +842,25 @@ await test(
   },
 )
 
+await test('a 522 retry waits for the server without changing the browser VPN', async (t) => {
+  const hits: number[] = []
+  const f = await fixture(
+    t,
+    (_req, res) => {
+      hits.push(Date.now())
+      if (hits.length === 1)
+        return res.writeHead(522, { 'Content-Type': 'text/html', 'Retry-After': '1' }).end('<main>Timeout</main>')
+      return res.writeHead(200, { 'Content-Type': 'text/html' }).end('<main>Ready</main>')
+    },
+    { maxNavigationAttempts: 2, browser: { retryDelayMs: 5 } },
+  )
+  const response = await f.request('/retry', undefined, [])
+  assert.equal(response.status, 200)
+  assert.equal(hits.length, 2)
+  assert.ok(hits[1] - hits[0] >= 1000)
+  assert.partialDeepStrictEqual(await (await f.status()).json(), { browserStarts: 1, recovery: { reselections: 0 } })
+})
+
 await test('an unconfigured transient response with a stalled body can still retry', async (t) => {
   let requests = 0
   const f = await fixture(
@@ -873,7 +892,7 @@ await test('Retry-After on a stalled error document survives the navigation time
   )
   await waitForFixtureBrowser(f.worker)
   const response = await f.request('/stalled', undefined, [])
-  // The known HTTP status is authoritative. The server delay exceeds the per-crawl retry limit.
+  // The known HTTP status is authoritative. The server delay exceeds the remaining job budget.
   assert.equal(response.status, 502)
   assert.partialDeepStrictEqual(await response.json(), {
     error: { code: 'UPSTREAM_HTTP_ERROR', upstreamStatus: 503, retryAfterMs: 60000 },
