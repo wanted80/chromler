@@ -44,11 +44,20 @@ await test('tunnel control authenticates reads and mutations, validates response
   )
   for (const response of [
     new Response('', { status: 401 }),
+    new Response('', { status: 429, headers: { 'Retry-After': '60' } }),
+    new Response('', { status: 503 }),
     new Response('bad'),
     Response.json({ status: 'unknown' }),
     Response.json(null),
   ]) {
-    await assert.rejects(createTunnelStatus(100, keyPath, async () => response)())
+    let reads = 0
+    await assert.rejects(
+      createTunnelStatus(2000, keyPath, async () => {
+        reads++
+        return response
+      })(),
+    )
+    assert.equal(reads, 1)
   }
   await assert.rejects(
     createTunnelStatus(20, keyPath, async (_url, options) => {
@@ -59,6 +68,69 @@ await test('tunnel control authenticates reads and mutations, validates response
   await writeFile(keyPath, 'invalid')
   await assert.rejects(createTunnelControl(100, keyPath, request)(new AbortController().signal), /credential/)
   assert.equal(calls.length, 3)
+})
+
+await test('only status reads retry a lost connection and share one cancellable control timeout', async (t) => {
+  const summaries: string[] = []
+  t.mock.method(console, 'log', (message: string) => {
+    summaries.push(message)
+  })
+  const root = await mkdtemp(join(tmpdir(), 'control-test-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const keyPath = join(root, 'key')
+  await writeFile(keyPath, 'a'.repeat(64))
+  const cause = Object.assign(new Error('connection reset'), { code: 'ECONNRESET' })
+  const lost = new TypeError('fetch failed', { cause })
+  const signals: AbortSignal[] = []
+  const read = createTunnelStatus(2000, keyPath, async (_, options) => {
+    assert.ok(options?.signal)
+    signals.push(options.signal)
+    if (signals.length === 1) throw lost
+    return Response.json({ status: 'stopped' })
+  })
+  assert.equal(await read(), 'stopped')
+  assert.equal(signals.length, 2)
+  assert.equal(signals[0], signals[1])
+  assert.match(summaries[0], /"outcome":"success","tunnelStatus":"stopped","firstSocketCode":"ECONNRESET","retries":1/)
+
+  const controller = new AbortController()
+  let reads = 0
+  const cancelled = createTunnelStatus(2000, keyPath, async () => {
+    reads++
+    setImmediate(() => controller.abort())
+    throw lost
+  })
+  await assert.rejects(cancelled(controller.signal), { name: 'AbortError' })
+  assert.equal(reads, 1)
+  assert.match(summaries[1], /"outcome":"cancelled","tunnelStatus":null,"firstSocketCode":"ECONNRESET","retries":0/)
+
+  let first = true
+  const timeout = createTunnelStatus(500, keyPath, async (_, options) => {
+    if (first) {
+      first = false
+      throw lost
+    }
+    await delay(2000, undefined, { signal: options?.signal ?? undefined })
+    return Response.json({ status: 'running' })
+  })
+  await assert.rejects(timeout(), { name: 'TimeoutError' })
+  assert.match(summaries[2], /"outcome":"timeout","tunnelStatus":null,"firstSocketCode":"ECONNRESET","retries":1/)
+
+  for (const status of ['running', 'stopped'] as const) {
+    let writes = 0
+    const change = createTunnelControl(
+      2000,
+      keyPath,
+      async () => {
+        writes++
+        throw lost
+      },
+      status,
+    )
+    await assert.rejects(change(new AbortController().signal), lost)
+    assert.equal(writes, 1)
+  }
+  assert.equal(summaries.length, 3)
 })
 
 await test('the worker recovers a stopped tunnel before navigating the accepted job', async (t) => {

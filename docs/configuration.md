@@ -114,11 +114,22 @@ reports that actual renderer. Browser profiles and diagnostic scores cannot esta
 is undetectable or that a target will permit it.
 
 The worker verifies health, exit and cached country metadata before jobs. With rotation enabled, it
-also reads authenticated tunnel status before accepting a cached exit. An explicit `stopped` response
-invalidates readiness and requests bounded recovery even if health still says healthy. Malformed or
-failed control lookups, independent IP lookup failures, metadata failures and request cancellation
-alone do not authorize tunnel changes. `/status` and `/healthz` read cached readiness and never start
-external checks themselves.
+also reads authenticated tunnel status before accepting a cached exit. If the local Gluetun connection
+drops, the worker retries the status GET after 100, 300 and 900 ms. All reads and waits share one
+`chromler.vpnRotation.controlTimeoutMs` budget. The crawl keeps its original deadline and navigation
+budget. These retries never repeat a start or stop PUT. HTTP errors and invalid status responses
+fail this check immediately.
+
+After the first socket warning, a single `Gluetun browser status read` log entry records the outcome,
+tunnel status, first socket error code, retries started and total elapsed milliseconds including waits.
+A successful read can report a stopped tunnel. The separate `VPN metadata browser` log confirms
+the first independent exit verification after startup or loss of the previous verification.
+Routine successful reads and cache renewals stay quiet.
+
+An explicit `stopped` response invalidates readiness and requests bounded recovery even if health
+still says healthy. Malformed or failed control lookups, independent IP lookup failures, metadata
+failures and request cancellation alone do not authorize tunnel changes. `/status` and `/healthz` read
+cached readiness and never start external checks themselves.
 
 ## Automatic VPN metadata recovery
 

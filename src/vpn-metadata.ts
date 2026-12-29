@@ -314,7 +314,14 @@ export class VpnMetadataCoordinator {
 
   private log(role: VpnRole) {
     const snapshot = this.snapshot(role)
-    const transition = JSON.stringify([snapshot.source, snapshot.healthy, snapshot.failureReason, snapshot.nextRetryAt])
+    // Log the first independent check of this exit, without repeating every cache renewal.
+    const transition = JSON.stringify([
+      snapshot.source,
+      snapshot.healthy,
+      snapshot.verifiedAt !== null,
+      snapshot.failureReason,
+      snapshot.nextRetryAt,
+    ])
     if (this.states[role].transition === transition) return
     this.states[role].transition = transition
     this.options.log?.('VPN metadata ' + role + ': ' + JSON.stringify(snapshot))

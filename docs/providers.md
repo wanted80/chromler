@@ -2,7 +2,7 @@
 
 Both `vpns.browser.provider` and `vpns.http.provider` are required, even when HTTP is disabled.
 The eight supported providers use native WireGuard in the pinned Gluetun image.
-See the [Gluetun v3.41.3 provider settings](https://github.com/qdm12/gluetun/blob/v3.41.3/internal/configuration/settings/provider.go).
+See the [Gluetun v3.41.4 provider settings](https://github.com/passteque/gluetun/blob/v3.41.4/internal/configuration/settings/provider.go).
 
 | Identifier   | Region filter  | Server-name filter | Preshared key | Address when omitted |
 | ------------ | -------------- | ------------------ | ------------- | -------------------- |
@@ -17,8 +17,8 @@ See the [Gluetun v3.41.3 provider settings](https://github.com/qdm12/gluetun/blo
 
 All providers accept city and hostname filters. Unsupported filter types fail offline validation;
 Gluetun validates current catalog values and rejects unavailable pools. The matrix follows the
-[pinned catalog](https://github.com/qdm12/gluetun/blob/v3.41.3/internal/storage/servers.json) and
-[credential requirements](https://github.com/qdm12/gluetun/blob/v3.41.3/internal/configuration/settings/wireguard.go).
+[pinned catalog](https://github.com/passteque/gluetun/blob/v3.41.4/internal/storage/servers.json) and
+[credential requirements](https://github.com/passteque/gluetun/blob/v3.41.4/internal/configuration/settings/wireguard.go).
 
 Windscribe country selections become catalog regions, including Canada East/West, US Central/East/West
 and matching WINDFLIX regions. An explicit region list must stay within the selected countries.
