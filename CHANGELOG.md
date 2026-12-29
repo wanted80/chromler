@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.0](https://github.com/wanted80/chromler/compare/v1.2.1...v1.3.0) (2026-12-29)
+
+
+### Features
+
+* **crawl:** capture original JSON documents in the worker and CLI ([#17](https://github.com/wanted80/chromler/issues/17)) ([726e783](https://github.com/wanted80/chromler/commit/726e783af01601bc97071715de24193158b48241))
+
+
+### Bug Fixes
+
+* **worker:** retry HTTP 522 within the original crawl budget ([#16](https://github.com/wanted80/chromler/issues/16)) ([7f6bafd](https://github.com/wanted80/chromler/commit/7f6bafdaa9ab03f17a182947d3643caf21b77e34))
+
 ## [1.2.1](https://github.com/wanted80/chromler/compare/v1.2.0...v1.2.1) (2026-12-29)
 
 
