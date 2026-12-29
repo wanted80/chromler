@@ -471,35 +471,48 @@ export class VpnRecovery {
   }
 }
 
-function tunnelRequest(
-  timeoutMs: number,
-  keyPath: string,
-  request: typeof fetch,
-  status: 'running' | 'stopped' = 'running',
-) {
-  return async (method: 'GET' | 'PUT', signal?: AbortSignal): Promise<Response> => {
-    signal?.throwIfAborted()
-    const key = (await readFile(keyPath, 'utf8')).trim()
+function controlSignal(timeoutMs: number, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+function tunnelRequest(keyPath: string, request: typeof fetch, status: 'running' | 'stopped' = 'running') {
+  return async (method: 'GET' | 'PUT', signal: AbortSignal): Promise<Response> => {
+    signal.throwIfAborted()
+    const key = (await readFile(keyPath, { encoding: 'utf8', signal })).trim()
     if (!/^[a-f0-9]{64}$/.test(key)) throw new Error('Invalid browser tunnel control credential')
     const response = await request('http://127.0.0.1:8000/v1/vpn/status', {
       method,
-      headers: { 'Content-Type': 'application/json', 'X-API-Key': key },
+      // Do not pool idle control sockets across checks or tunnel transitions.
+      headers: { 'Content-Type': 'application/json', 'X-API-Key': key, Connection: 'close' },
       ...(method === 'PUT' ? { body: JSON.stringify({ status }) } : {}),
       redirect: 'error',
-      signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]),
+      signal,
     })
     if (!response.ok) {
-      await response.body?.cancel()
+      await response.body?.cancel().catch(() => undefined)
       throw new Error('Browser tunnel control failed')
     }
     return response
   }
 }
 
+const transientStatusCodes = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+])
+const statusRetryDelays = [100, 300, 900]
+
 export function createTunnelStatus(timeoutMs: number, keyPath = '/run/browser-control/key', request = fetch) {
-  const control = tunnelRequest(timeoutMs, keyPath, request)
-  return async (signal?: AbortSignal): Promise<'running' | 'stopped'> => {
-    const response = await control('GET', signal)
+  const control = tunnelRequest(keyPath, request)
+  const read = async (deadline: AbortSignal): Promise<'running' | 'stopped'> => {
+    const response = await control('GET', deadline)
     const value: unknown = await response.json()
     if (
       !value ||
@@ -510,6 +523,46 @@ export function createTunnelStatus(timeoutMs: number, keyPath = '/run/browser-co
       throw new Error('Invalid browser tunnel status')
     return value.status
   }
+  return async (signal?: AbortSignal): Promise<'running' | 'stopped'> => {
+    // Retry only a lost status read. The entire read shares one deadline, including backoff.
+    const deadline = controlSignal(timeoutMs, signal)
+    const started = performance.now()
+    let firstSocketCode: string | undefined
+    let retries = 0
+    let tunnelStatus: 'running' | 'stopped' | null = null
+    try {
+      for (;;) {
+        try {
+          tunnelStatus = await read(deadline)
+          return tunnelStatus
+        } catch (error) {
+          deadline.throwIfAborted()
+          const cause = error instanceof Error ? error.cause : undefined
+          const code = cause instanceof Error && 'code' in cause ? cause.code : undefined
+          if (typeof code !== 'string' || !transientStatusCodes.has(code)) throw error
+          if (retries === statusRetryDelays.length)
+            throw new Error('Gluetun browser status read failed (' + code + ')', { cause: error })
+          if (!firstSocketCode) {
+            firstSocketCode = code
+            console.warn('Retrying Gluetun browser status read (' + code + ')')
+          }
+          await delay(statusRetryDelays[retries], undefined, { signal: deadline })
+          retries++
+        }
+      }
+    } finally {
+      if (firstSocketCode) {
+        let outcome = tunnelStatus ? 'success' : 'failed'
+        if (!tunnelStatus && deadline.aborted) {
+          const reason: unknown = deadline.reason
+          outcome = reason instanceof DOMException && reason.name === 'TimeoutError' ? 'timeout' : 'cancelled'
+        }
+        const elapsedMs = Math.round(performance.now() - started)
+        const summary = { outcome, tunnelStatus, firstSocketCode, retries, elapsedMs }
+        console.log('Gluetun browser status read: ' + JSON.stringify(summary))
+      }
+    }
+  }
 }
 
 export function createTunnelControl(
@@ -518,9 +571,9 @@ export function createTunnelControl(
   request = fetch,
   status: 'running' | 'stopped' = 'running',
 ) {
-  const control = tunnelRequest(timeoutMs, keyPath, request, status)
+  const control = tunnelRequest(keyPath, request, status)
   return async (signal: AbortSignal): Promise<void> => {
-    const response = await control('PUT', signal)
+    const response = await control('PUT', controlSignal(timeoutMs, signal))
     await response.body?.cancel()
   }
 }

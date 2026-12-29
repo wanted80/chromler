@@ -1,7 +1,7 @@
 import { getBrowserProfileCountry } from '../browser-profiles/countries.ts'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { request as httpRequest } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -17,7 +17,8 @@ import {
 import { type HTTPResponse, TimeoutError } from 'puppeteer'
 import { WorkerError } from '../worker-policy.ts'
 import { VpnMetadataCoordinator } from '../vpn-metadata.ts'
-import { vpnMetadataDefaults } from '../operational-settings.ts'
+import { recoveryDefaults, vpnMetadataDefaults } from '../operational-settings.ts'
+import { createTunnelStatus } from '../vpn-recovery.ts'
 
 const job = (url: string, overrides: Record<string, unknown> = {}) => ({
   url,
@@ -716,6 +717,136 @@ await test('private worker rejects public hostnames, browser-origin requests, an
     await worker.close()
   }
 })
+
+for (const scenario of ['readiness', 'pre-navigation', 'persistent failure', 'crawl deadline']) {
+  await test(`dropped Gluetun status connection during a crawl (${scenario})`, async (t) => {
+    const summaries: string[] = []
+    t.mock.method(console, 'log', (message: string) => {
+      summaries.push(message)
+    })
+    const root = await mkdtemp(join(tmpdir(), 'worker-control-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const keyPath = join(root, 'key')
+    await writeFile(keyPath, 'a'.repeat(64))
+    let drops = 0
+    let reads = 0
+    let verified = false
+    const control = createServer((request, response) => {
+      assert.equal(request.method, 'GET')
+      assert.equal(request.url, '/v1/vpn/status')
+      assert.equal(request.headers['x-api-key'], 'a'.repeat(64))
+      assert.equal(request.headers.connection, 'close')
+      reads++
+      if (drops > 0) {
+        drops--
+        verified = false
+        response.destroy()
+        return
+      }
+      verified = true
+      response.end('{"status":"running"}')
+    })
+    await new Promise<void>((resolve) => control.listen(0, '127.0.0.1', resolve))
+    t.after(() => {
+      control.close()
+    })
+    const address = control.address()
+    assert.ok(address && typeof address !== 'string')
+    const status = createTunnelStatus(3000, keyPath, (url, init) => {
+      assert.ok(typeof url === 'string')
+      return fetch(`http://127.0.0.1:${address.port}${new URL(url).pathname}`, init)
+    })
+    const metadata = new VpnMetadataCoordinator({
+      observe: async () => ({
+        healthy: (await status()) === 'running',
+        providerIp: '192.0.2.1',
+        countries: ['Estonia'],
+        metadata: { public_ip: '192.0.2.1', country: 'Estonia' },
+        version: 'fixture',
+      }),
+      request: async () => new Response('192.0.2.1'),
+    })
+    t.after(() => metadata.close())
+    await metadata.check('browser')
+    assert.equal(summaries.length, 0)
+    if (scenario === 'readiness') drops = 1
+    let release!: () => void
+    const queued = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const crawls: string[] = []
+    let rotations = 0
+    const f = await fixture({
+      vpnRotation: { ...recoveryDefaults, enabled: true },
+      onRecovery: async () => {
+        rotations++
+      },
+      checkVpn: async (fresh, signal) => {
+        if (drops) await queued
+        const exit = await metadata.check('browser', fresh, signal)
+        return { ip: exit.exitIp, country: getBrowserProfileCountry(exit.countryCode)! }
+      },
+      schedulerIntervalMs: 5,
+      maxNavigationAttempts: 1,
+      crawlDeadlineMs: scenario === 'crawl deadline' ? 200 : 4000,
+      createSession: async () => ({
+        connected: () => true,
+        close: async () => {},
+        crawl: async (url) => {
+          assert.ok(verified)
+          crawls.push(url)
+          return resultFor(url)
+        },
+      }),
+    })
+    t.after(() => f.worker.close())
+    if (scenario !== 'readiness') {
+      for (let i = 0; i < 100 && !f.worker.browserStatus().ready; i++) await delay(5)
+      assert.ok(f.worker.browserStatus().ready)
+      drops = scenario === 'persistent failure' ? 4 : scenario === 'crawl deadline' ? 2 : 1
+    }
+    const url = 'https://fixture.test/form?club=27'
+    const pending = f.request('/crawl', job(url))
+    for (let i = 0; i < 100 && !f.worker.isBusy(); i++) await delay(5)
+    release()
+    const response = await pending
+    if (scenario === 'persistent failure') {
+      assert.equal(response.status, 503)
+      assert.partialDeepStrictEqual(await response.json(), { error: { code: 'VPN_UNAVAILABLE' } })
+      assert.match(metadata.snapshot('browser').failureReason ?? '', /Gluetun browser status read failed \(\w+\)/)
+      assert.equal(metadata.snapshot('browser').verified, false)
+      assert.deepEqual(crawls, [])
+      assert.equal(reads, 7) // Two initial samples, readiness, then four failed reads.
+    } else if (scenario === 'crawl deadline') {
+      assert.equal(response.status, 504)
+      assert.partialDeepStrictEqual(await response.json(), { error: { code: 'CRAWL_DEADLINE_EXCEEDED' } })
+      await metadata.check('browser') // Let the shared observation finish after the deadline.
+      assert.deepEqual(crawls, [])
+    } else {
+      assert.equal(response.status, 200, await response.text())
+      assert.equal(reads, 5) // Two initial samples, readiness, pre-navigation and one retry.
+      assert.deepEqual(crawls, [url])
+      assert.equal(metadata.snapshot('browser').verified, true)
+    }
+    assert.equal(rotations, 0)
+    assert.equal(summaries.length, 1)
+    assert.match(summaries[0], /^Gluetun browser status read: /)
+    const json = summaries[0].slice('Gluetun browser status read: '.length)
+    const { firstSocketCode, elapsedMs, ...result } = JSON.parse(json) as {
+      firstSocketCode: string
+      elapsedMs: number
+      [key: string]: unknown
+    }
+    const failed = scenario === 'persistent failure'
+    assert.deepEqual(result, {
+      outcome: failed ? 'failed' : 'success',
+      tunnelStatus: failed ? null : 'running',
+      retries: failed ? 3 : scenario === 'crawl deadline' ? 2 : 1,
+    })
+    assert.match(firstSocketCode, /^(UND_ERR_SOCKET|ECONNRESET|EPIPE)$/)
+    assert.ok(Number.isInteger(elapsedMs) && elapsedMs > 0)
+  })
+}
 
 await test('a VPN outage refuses jobs without touching the target', async () => {
   let healthy = true

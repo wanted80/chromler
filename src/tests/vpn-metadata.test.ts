@@ -108,6 +108,27 @@ await test('native HTTP metadata requires no external lookups; native browser re
   assert.deepEqual(f.calls, [{ role: 'browser', service: 'ipify' }])
 })
 
+await test('browser logs confirm independent verification after recovery without repeating routine refreshes', async (t) => {
+  const f = await fixture(t)
+  f.observations.browser = native()
+  await f.coordinator.check('browser')
+  assert.match(f.logs.at(-1)!, /"verified":true/)
+  const before = f.logs.length
+  f.advance(61000)
+  await f.coordinator.check('browser')
+  assert.equal(f.logs.length, before)
+
+  f.observations.browser.healthy = false
+  await assert.rejects(f.coordinator.check('browser'), { code: 'VPN_UNAVAILABLE' })
+  f.observations.browser.healthy = true
+  f.advance(2000)
+  await f.coordinator.check('browser')
+  assert.equal(f.logs.length, before + 3)
+  assert.match(f.logs.at(-3)!, /"healthy":false/)
+  assert.match(f.logs.at(-2)!, /"healthy":true,"verified":false/)
+  assert.match(f.logs.at(-1)!, /"healthy":true,"verified":true/)
+})
+
 for (const cacheMs of [0, 60000]) {
   await test(`explicit exit verification reports its own outcome with cacheMs=${cacheMs}`, async (t) => {
     const f = await fixture(t)
