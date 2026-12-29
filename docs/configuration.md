@@ -289,6 +289,11 @@ Leaving the Diagnostics view stops demand. After `debug.demandRetentionMs`, expi
 and discard observations. URLs are reduced to origins, and snapshots are capped at 64 KiB.
 The dashboard reads cached VPN status without external lookups.
 
+For each completed observation, `timingsMs` adds up all visits to each phase. For example, when
+navigation resumes after an image body read, `navigation` includes the time before and after
+`response-body`. The phase durations sum to `observedTotal` for that attempt. Attaching partway
+through an attempt measures only the time from attachment.
+
 The `initial-content` and `final-content` phases measure HTML reads separately from navigation
 and page settlement. Each read is bounded by `chromler.browser.documentTimeoutMs` (10 seconds by
 default) and the remaining attempt deadline. A blocked renderer fails the attempt instead of waiting

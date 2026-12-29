@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { gzipSync } from 'node:zlib'
 import { test, type TestContext } from 'node:test'
 import { Browser, Page, TimeoutError } from 'puppeteer'
+import { getCliVersion } from '../chromler.ts'
 import { createWorker, type WorkerOptions } from '../worker.ts'
 import { recoveryDefaults } from '../operational-settings.ts'
 import { getBrowserProfileCountry } from '../browser-profiles/countries.ts'
@@ -923,6 +924,75 @@ await test('a 522 retry waits for the server without changing the browser VPN', 
   assert.equal(hits.length, 2)
   assert.ok(hits[1] - hits[0] >= 1000)
   assert.partialDeepStrictEqual(await (await f.status()).json(), { browserStarts: 1, recovery: { reselections: 0 } })
+})
+
+await test('status separates upstream latency from retry waits after a successful raw image crawl', async (t) => {
+  let hits = 0
+  const f = await fixture(t, (req, res) => {
+    if (req.url === '/missing') {
+      res.writeHead(404).end('Missing')
+      return
+    }
+    if (++hits === 1) {
+      res.writeHead(522, { 'Content-Type': 'text/html', 'Retry-After': '1', 'cf-ray': '0123456789abcdef-AMS' })
+      res.end('<main>Timeout</main>')
+    } else {
+      setTimeout(() => res.writeHead(200, { 'Content-Type': 'image/jpeg' }).end('image fixture'), 100)
+    }
+  })
+  assert.partialDeepStrictEqual(await (await f.status()).json(), { lastSuccessfulCrawl: null })
+  const response = await f.request('/private.jpg?token=hidden', undefined, [], 'text/html, image/*')
+  assert.equal(response.status, 200)
+  assert.equal(await response.text(), 'image fixture')
+  assert.equal(hits, 2)
+  const status = (await (await f.status()).json()) as {
+    lastSuccessfulCrawl: { elapsedMs: number; waitingMs: number; headersMs: number }
+  }
+  assert.partialDeepStrictEqual(status, {
+    workerVersion: getCliVersion(),
+    browserStarts: 1,
+    recovery: { reselections: 0 },
+    lastSuccessfulCrawl: {
+      upstreamStatus: 200,
+      failedAttempts: [{ upstreamStatus: 522, retryAfterMs: 1000 }],
+    },
+  })
+  assert.ok(status.lastSuccessfulCrawl.headersMs >= 90)
+  assert.ok(status.lastSuccessfulCrawl.waitingMs >= 990)
+  assert.ok(status.lastSuccessfulCrawl.elapsedMs >= 1090)
+  assert.doesNotMatch(JSON.stringify(status.lastSuccessfulCrawl), /private|hidden|image fixture|rotation.example|cfRay/)
+  assert.equal((await f.request('/missing', undefined, [])).status, 502)
+  assert.partialDeepStrictEqual(await (await f.status()).json(), { lastSuccessfulCrawl: status.lastSuccessfulCrawl })
+  assert.equal((await f.request('/another.jpg', undefined, [])).status, 200)
+  const after = (await (await f.status()).json()) as { lastSuccessfulCrawl: { failedAttempts: unknown[] } }
+  assert.deepEqual(after.lastSuccessfulCrawl.failedAttempts, [])
+})
+
+await test('header timing belongs to the committed document after a later HTTP 204', async (t) => {
+  const paths: string[] = []
+  const f = await fixture(
+    t,
+    (req, res) => {
+      paths.push(req.url!)
+      if (req.url === '/empty') {
+        res.writeHead(204).end()
+        return
+      }
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'text/html' })
+        res.end('<main>Original</main><script>setTimeout(() => location.replace("/empty"), 50)</script>')
+      }, 250)
+    },
+    {},
+    1500,
+  )
+  const response = await f.request('/original', undefined, [])
+  assert.partialDeepStrictEqual(await response.json(), { status: 200, finalUrl: origin + '/original' })
+  assert.deepEqual(paths, ['/original', '/empty'])
+  const { lastSuccessfulCrawl } = (await (await f.status()).json()) as {
+    lastSuccessfulCrawl: { headersMs: number }
+  }
+  assert.ok(lastSuccessfulCrawl.headersMs >= 240, JSON.stringify(lastSuccessfulCrawl))
 })
 
 await test('an unconfigured transient response with a stalled body can still retry', async (t) => {

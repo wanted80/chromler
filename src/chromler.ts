@@ -765,6 +765,7 @@ async function waitForPageSettled(
   options: CrawlOptions,
   signal: AbortSignal,
   setPhase: (phase: string) => void,
+  waitForIdle: boolean,
 ): Promise<void> {
   setPhase('dom-ready')
   await waitForOptionalPageSignal(signal, () =>
@@ -774,6 +775,7 @@ async function waitForPageSettled(
     }),
   )
 
+  if (!waitForIdle) return
   setPhase('network-idle')
   await waitForOptionalPageSignal(signal, () =>
     page.waitForNetworkIdle({
@@ -982,12 +984,20 @@ async function crawlPage(
     if (progress.upstreamStatus === undefined) {
       recordMainResponse(progress, response.status(), response.statusText(), response.headers()['cf-ray'])
     }
-    const retryAfterMs = parseRetryAfter(response.headers()['retry-after'])
+    const responseHeaders = response.headers()
+    const retryAfterMs = parseRetryAfter(responseHeaders['retry-after'])
     if (options.responseType === 'json')
       throw new CrawlContentError('CONTENT_MISMATCH', response.url(), 'Missing original JSON response', retryAfterMs)
     setPhase('initial-content')
     validatePageContent(await readPageContent(page, options), page.url(), undefined, retryAfterMs)
-    await waitForPageSettled(page, options, signal, setPhase)
+    // Chromium's JSON viewer has no page scripts or assets to settle. Keep its rendered HTML
+    // and the usual waits for explicit page work and server-initiated refreshes.
+    const jsonViewer =
+      !onPageReady &&
+      !options.expectedSelector &&
+      !responseHeaders.refresh &&
+      responseHeaders['content-type']?.split(';', 1)[0].trim().toLowerCase() === 'application/json'
+    await waitForPageSettled(page, options, signal, setPhase, !jsonViewer)
     if (onPageReady) {
       setPhase('page-ready')
       await onPageReady(page, targetUrl)
@@ -1017,6 +1027,7 @@ async function crawlPage(
     }
     validatePageContent(content, document.url, options.expectedSelector, finalRetryAfter)
     signal.throwIfAborted()
+    progress.headersMs = document.headersMs
     return {
       browserFingerprintProfile: profile,
       browserRuntimeInfo: runtime,

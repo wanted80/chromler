@@ -4,7 +4,13 @@ import { createServer, type IncomingMessage } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import type { Page } from 'puppeteer'
 
-import { createChromlerSession, type CrawlResult, CrawlContentError, CrawlHttpError } from './chromler.ts'
+import {
+  createChromlerSession,
+  type CrawlResult,
+  CrawlContentError,
+  CrawlHttpError,
+  getCliVersion,
+} from './chromler.ts'
 import { boundedSnapshot, CrawlDiagnostics } from './diagnostics.ts'
 import { ConfigurationError, isPublicHttpsOrigin, loadRuntimeConfig } from './runtime-config.ts'
 import { VpnMetadataCoordinator } from './vpn-metadata.ts'
@@ -50,7 +56,21 @@ type CrawlJob = {
   timeoutMs: number
   onPageReady?: (page: Page, targetUrl: string) => Promise<void>
 }
-type FailedAttempt = { phase: string; elapsedMs: number; upstreamStatus?: number; cfRay?: string }
+type FailedAttempt = {
+  phase: string
+  elapsedMs: number
+  upstreamStatus?: number
+  cfRay?: string
+  retryAfterMs?: number
+}
+type SuccessfulCrawl = {
+  finishedAt: number
+  elapsedMs: number
+  waitingMs: number
+  headersMs?: number
+  upstreamStatus: number
+  failedAttempts: Omit<FailedAttempt, 'cfRay'>[]
+}
 const MAX_REPORTED_FAILED_ATTEMPTS = 16
 type QueueEntry = {
   job: CrawlJob
@@ -59,6 +79,9 @@ type QueueEntry = {
   signal: AbortSignal
   deadline: number
   queueRemainingMs: number
+  acceptedAt: number
+  queuedAt: number
+  waitingMs: number
   accountedAt: number
   attempts: number
   done: boolean
@@ -231,6 +254,7 @@ export async function createWorker(options: WorkerOptions) {
   let checking: Promise<void> | undefined
   let jobsOnBrowser = 0
   let completed = 0
+  let lastSuccessfulCrawl: SuccessfulCrawl | null = null
   let failed = 0
   let browserStarts = 0
   let recoveryRequested = false
@@ -427,6 +451,7 @@ export async function createWorker(options: WorkerOptions) {
   }
   const queueAgain = (entry: QueueEntry) => {
     entry.onDeadline = undefined
+    entry.queuedAt = performance.now()
     entry.accountedAt = Date.now()
     queue.push(entry)
   }
@@ -458,6 +483,7 @@ export async function createWorker(options: WorkerOptions) {
   }
   const attempt = async (entry: QueueEntry): Promise<void> => {
     const started = performance.now()
+    entry.waitingMs += started - entry.queuedAt
     const progress: CrawlProgress = { phase: 'vpn-check' }
     let observation: FailedAttempt | undefined
     const recordAttempt = () => {
@@ -596,12 +622,28 @@ export async function createWorker(options: WorkerOptions) {
           },
         )
       else diagnostics?.finishIdle()
+      if (!entry.done && entry.failedAttempts) {
+        lastSuccessfulCrawl = {
+          finishedAt: Date.now(),
+          elapsedMs: Math.round(performance.now() - entry.acceptedAt),
+          waitingMs: Math.round(entry.waitingMs),
+          headersMs: progress.headersMs,
+          upstreamStatus: result.status,
+          failedAttempts: entry.failedAttempts.map(({ phase, elapsedMs, upstreamStatus, retryAfterMs }) => ({
+            phase,
+            elapsedMs,
+            upstreamStatus,
+            retryAfterMs,
+          })),
+        }
+      }
       entry.resolve(result)
     } catch (caught) {
       const outcome = serializeError(caught, policy, entry.job.extraBlockStatuses).error
       progress.phase = outcome.phase ?? progress.phase
       if (outcome.upstreamStatus !== undefined) progress.upstreamStatus = outcome.upstreamStatus
       const failedAttempt = recordAttempt()
+      if (outcome.retryAfterMs !== null) failedAttempt.retryAfterMs = outcome.retryAfterMs
       if (caught instanceof WorkerError && caught.code === 'STATE_UNAVAILABLE') stateFailed = true
       let error: unknown = entry.signal.aborted ? entry.signal.reason : caught
       try {
@@ -797,12 +839,16 @@ export async function createWorker(options: WorkerOptions) {
         clearTimeout(timer)
         signal.removeEventListener('abort', cancel)
       }
+      const acceptedAt = performance.now()
       const entry: QueueEntry = {
         job,
         failedAttempts,
         signal,
         deadline,
         queueRemainingMs: queueTimeoutMs,
+        acceptedAt,
+        queuedAt: acceptedAt,
+        waitingMs: 0,
         accountedAt: Date.now(),
         attempts: 0,
         waitUntil: 0,
@@ -973,6 +1019,8 @@ export async function createWorker(options: WorkerOptions) {
       }
       if (request.method === 'GET' && request.url === '/status') {
         send(200, {
+          workerVersion: getCliVersion(),
+          lastSuccessfulCrawl,
           ready: !stopping && !stateFailed && !blocked() && !!session?.connected(),
           readinessError,
           recovery: recovery.snapshot(),

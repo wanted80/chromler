@@ -80,6 +80,41 @@ await test('inactive observations create no records; mid-crawl demand attaches a
   diagnostics.release()
   assert.deepEqual(diagnostics.snapshot(), { active: null, latest: null })
 })
+
+await test('navigation timing includes both sides of a response body read', (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const diagnostics = new CrawlDiagnostics(3000)
+  t.after(() => diagnostics.release())
+  diagnostics.demand()
+  diagnostics.begin('https://catalog.example/silk.jpg')
+  diagnostics.setPhase('navigation')
+  now += 905
+  diagnostics.setPhase('response-body')
+  now += 195
+  diagnostics.setPhase('navigation')
+  now += 25
+  diagnostics.finish({ code: 'OK' })
+  assert.deepEqual(diagnostics.snapshot().latest?.timingsMs, {
+    readiness: 0,
+    navigation: 930,
+    'response-body': 195,
+    observedTotal: 1125,
+  })
+
+  diagnostics.begin('https://catalog.example/next')
+  now += 0.6
+  diagnostics.setPhase('navigation')
+  now += 0.6
+  diagnostics.finish({ code: 'OK' })
+  const { observedTotal, ...phases } = diagnostics.snapshot().latest!.timingsMs
+  assert.equal(observedTotal, 1)
+  assert.equal(
+    Object.values(phases).reduce((sum, ms) => sum + ms, 0),
+    observedTotal,
+  )
+})
+
 await test('snapshot bounds and URL redaction', () => {
   assert.equal(sanitizedUrl('data:text/plain,password'), '[redacted]')
   const snapshot = boundedSnapshot({ oversized: 'x'.repeat(100000) })

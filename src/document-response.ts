@@ -63,19 +63,24 @@ export async function captureDocumentResponse(
   const client = await page.createCDPSession()
   const { frameTree } = await client.send('Page.getFrameTree')
   // Only a committed loader can identify which main response owns the rendered DOM.
-  const documents = new Map<string, Protocol.Network.Response>()
+  const documents = new Map<string, { response: Protocol.Network.Response; headersMs?: number }>()
+  const timings = new Map<string, { startedAt: number; headersMs?: number }>()
   const closing = new AbortController()
   const transfers = documentTransfers(page, client, closing.signal, timeoutMs)
   let mainRequest: string | undefined
   let pendingDenial: CrawlHttpError | undefined
   client.on('Network.requestWillBeSent', (event) => {
     if (event.type !== 'Document' || event.frameId !== frameTree.frame.id) return
-    if (!event.redirectResponse) transfers.started()
+    if (!event.redirectResponse) {
+      transfers.started()
+      timings.set(event.requestId, { startedAt: performance.now() })
+    }
     mainRequest = event.requestId
     pendingDenial = undefined
   })
   client.on('Network.responseReceived', (event) => {
-    if (event.type === 'Document' && event.frameId === frameTree.frame.id) documents.set(event.loaderId, event.response)
+    if (event.type !== 'Document' || event.frameId !== frameTree.frame.id) return
+    documents.set(event.loaderId, { response: event.response, headersMs: timings.get(event.requestId)?.headersMs })
   })
   await client.send('Network.enable')
   let result: DirectResponse | undefined
@@ -97,7 +102,13 @@ export async function captureDocumentResponse(
       )
       const contentType = headers['content-type']?.split(';', 1)[0].trim().toLowerCase() ?? ''
       const status = event.responseStatusCode ?? 0
+      const timing = mainDocument && event.networkId ? timings.get(event.networkId) : undefined
       if (mainDocument && status) {
+        // Use the original headers on replay. The body download can outlast the header wait.
+        if (timing)
+          timing.headersMs = local
+            ? timings.get(local.event.networkId ?? '')?.headersMs
+            : Math.round(performance.now() - timing.startedAt)
         recordMainResponse(progress, status, event.responseStatusText ?? '', headers['cf-ray'])
       }
       const retryAfterMs = parseRetryAfter(headers['retry-after'])
@@ -244,6 +255,7 @@ export async function captureDocumentResponse(
             throw new CrawlContentError('CONTENT_MISMATCH', finalUrl, 'The image response is empty', retryAfterMs)
           result = { content: bytes.toString('base64'), encoding: 'base64', contentType, finalUrl, status }
         }
+        progress.headersMs = timing?.headersMs
       } catch (error) {
         failure = error
       }
@@ -272,9 +284,9 @@ export async function captureDocumentResponse(
       const {
         frameTree: { frame },
       } = await client.send('Page.getFrameTree')
-      const response = documents.get(frame.loaderId)
-      if (!response) throw new Error('Missing response for the committed main document')
-      return { loader: frame.loaderId, url: frame.url + (frame.urlFragment ?? ''), response }
+      const document = documents.get(frame.loaderId)
+      if (!document) throw new Error('Missing response for the committed main document')
+      return { loader: frame.loaderId, url: frame.url + (frame.urlFragment ?? ''), ...document }
     },
     detected: () => detected,
     pendingDenial: () => pendingDenial,
