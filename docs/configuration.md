@@ -183,6 +183,11 @@ With `chromler.vpnRotation.enabled`, a matching allowed main-document response r
 rejected exit, then joins shared recovery. Other denials and challenges end the crawl. Embedded-resource
 failures retain usable main content and cannot trigger rotation.
 
+A browser challenge ends the affected crawl. The worker saves a cooldown for later jobs on
+the affected origin, including across worker restarts and VPN exit changes. Set
+`chromler.challengeCooldownMs` to change the 60-second minimum. A longer `Retry-After`
+or applicable HTTP 429 minimum takes precedence. Jobs resume automatically when eligible.
+
 One accepted request has a fixed `crawlDeadlineMs` (default 420 seconds). Navigation attempts retry
 the original URL and consume that same budget. Recovery, maintenance, pacing and origin cooldown waits
 are excluded from ordinary `queueTimeoutMs`, but consume the total deadline. Eligible origins can

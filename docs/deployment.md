@@ -198,7 +198,8 @@ Send approved crawl requests to `http://127.0.0.1:3000/crawl`, with `Content-Typ
 ```
 
 The reserved `.example` origin illustrates the request; replace it only with a permitted target.
-The default response is HTML or image bytes; `Accept: application/json` requests a JSON envelope.
+The default response is HTML or image bytes. Use `"responseType": "json"` for the original JSON text.
+The separate `Accept: application/json` header requests a JSON envelope with metadata.
 See the [HTTP contract](service.md) for redirects, images and errors.
 
 Allow the caller to wait longer than `chromler.crawlDeadlineMs` plus transfer time: for example,
@@ -212,7 +213,8 @@ To submit the same request from the CLI, specify the authorized target origin ex
 chromler crawl https://catalog.example/page --allow-origin https://catalog.example > page.html
 ```
 
-Repeat `--allow-origin` for permitted top-level redirects. Add `--json` for the worker's structured result.
+Repeat `--allow-origin` for permitted top-level redirects. Use `--response-type json` to save a JSON
+document. Add `--json` for the worker's structured result.
 
 ## Everyday configuration changes
 

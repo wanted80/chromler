@@ -175,10 +175,11 @@
   // responding redirect origins and survive restarts and changes to request lists. Request permissions
   // remain per request; rotation statuses do not authorize target access. expectedSelector (nonempty CSS
   // ≤1024 characters; images cannot satisfy it) and timeoutMs (integer from 1000 to maxRequestTimeoutMs,
-  // defaults to navigationTimeoutMs) are optional. Request bodies ≤16 KiB; HTML and decompressed images ≤5
-  // MiB; cancellation closes the active page. Main image/* responses, including SVG, return image bytes;
-  // JSON requests receive base64 content with encoding and contentType. HTML response contracts remain
-  // unchanged.
+  // defaults to navigationTimeoutMs) are optional. Optional responseType "json" captures the original UTF-8
+  // JSON text and conflicts with expectedSelector. Request bodies ≤16 KiB. HTML, JSON and decompressed
+  // images ≤5 MiB. Cancellation closes the active page. Main image/* responses, including SVG, return image
+  // bytes. The JSON envelope encodes images as base64 with encoding and contentType. HTML response contracts
+  // remain unchanged.
   "chromler": {
     // Total time for an accepted crawl, including queueing, browser startup, site cooldowns, recovery and
     // retries. Must cover maxRequestTimeoutMs plus processingAllowanceMs. Default is 420000 ms.
@@ -204,6 +205,9 @@
     // Minimum cooldown after HTTP 429. The worker honors a longer Retry-After and persists the resulting
     // cooldown. Default is 60000 ms.
     "rateLimitCooldownMs": 60000,
+    // Minimum site cooldown after a browser challenge. The worker ends the challenged crawl and saves the
+    // longest applicable delay, including Retry-After and the HTTP 429 minimum. Default is 60000 ms.
+    "challengeCooldownMs": 60000,
     // Timeouts for the crawl API, private operator socket and worker shutdown. Recreate the worker after
     // edits.
     "http": {

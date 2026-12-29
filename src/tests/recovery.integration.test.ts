@@ -83,6 +83,7 @@ async function fixture(
         signal,
       }),
     status: () => fetch(endpoint + '/status'),
+    snapshot: () => fetch(endpoint + '/debug/snapshot'),
   }
 }
 
@@ -611,6 +612,69 @@ await test(
     assert.ok(changes >= 1 && changes <= 2)
   },
 )
+
+await test('a 522 challenge ends the job and records only a valid main-document Ray ID', async (t) => {
+  const ray = '0123456789abcdef-AMS'
+  let hits = 0
+  const f = await fixture(
+    t,
+    (_req, res) => {
+      hits++
+      res
+        .writeHead(522, {
+          'cf-mitigated': 'challenge',
+          'cf-ray': ray,
+          'Set-Cookie': 'session=private-value',
+        })
+        .end('private-body')
+    },
+    { diagnostics: { enabled: true, pollIntervalMs: 5000 } },
+  )
+  await (await f.snapshot()).text()
+  const response = await f.request('/challenge?private-path', undefined, [522])
+  const body = await response.text()
+  assert.equal(response.status, 422)
+  assert.equal(response.headers.get('retry-after'), '60')
+  assert.partialDeepStrictEqual(JSON.parse(body), {
+    error: {
+      code: 'SITE_CHALLENGE',
+      retryAfterMs: 60000,
+      upstreamStatus: 522,
+      cfRay: ray,
+      failedAttempts: [{ upstreamStatus: 522, cfRay: ray }],
+    },
+  })
+  const diagnostics = await (await f.snapshot()).text()
+  assert.partialDeepStrictEqual(JSON.parse(diagnostics), {
+    latest: { outcome: { code: 'SITE_CHALLENGE', cfRay: ray } },
+  })
+  assert.doesNotMatch(body + diagnostics, /private-/)
+  assert.equal(hits, 1)
+  assert.partialDeepStrictEqual(await (await f.status()).json(), { coolingSites: 1, recovery: { reselections: 0 } })
+})
+
+await test('each failed 522 has its own Ray ID and malformed values are omitted', async (t) => {
+  let hits = 0
+  const f = await fixture(
+    t,
+    (_req, res) => {
+      hits++
+      res.writeHead(522, { 'cf-ray': hits === 1 ? '0123456789abcdef' : 'private-value' }).end('Timeout')
+    },
+    { maxNavigationAttempts: 2, browser: { retryDelayMs: 5 } },
+  )
+  const response = await f.request('/unavailable', undefined, [])
+  assert.equal(response.status, 502)
+  const body = await response.text()
+  assert.doesNotMatch(body, /private-value/)
+  const { error } = JSON.parse(body) as { error: { cfRay?: string; failedAttempts: { cfRay?: string }[] } }
+  assert.equal(error.cfRay, undefined)
+  assert.deepEqual(
+    error.failedAttempts.map((a) => a.cfRay),
+    ['0123456789abcdef', undefined],
+  )
+  assert.equal(hits, 2)
+})
 
 await test('challenge markup on an error document ends the request before retry or recovery', async (t) => {
   let requests = 0

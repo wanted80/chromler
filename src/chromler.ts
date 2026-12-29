@@ -9,13 +9,20 @@ import { launchChrome } from './browser-launch.ts'
 
 import { navigateWithRetries, navigationFailure, parseRetryAfter, CrawlHttpError } from './navigation.ts'
 export { CrawlHttpError } from './navigation.ts'
-import { validatePageContent, type CrawlContentError } from './content-validation.ts'
+import { validatePageContent, CrawlContentError } from './content-validation.ts'
 export { CrawlContentError } from './content-validation.ts'
 import { type CrawlDiagnostics } from './diagnostics.ts'
 import { crawl, type WorkerCrawlOptions } from './worker-client.ts'
 export { crawl, type WorkerCrawlOptions } from './worker-client.ts'
-import { publicErrorMessage, type CrawlProgress, crawlFailureContext, rememberCrawlFailure } from './crawl-failure.ts'
-import { captureImageResponse } from './image-response.ts'
+import {
+  recordMainResponse,
+  publicErrorMessage,
+  type CrawlProgress,
+  crawlFailureContext,
+  rememberCrawlFailure,
+} from './crawl-failure.ts'
+import { captureDocumentResponse } from './document-response.ts'
+import { installJsonEncodingRules } from './json-encoding.ts'
 import { resolveNativeProfile } from './browser-profiles/native.ts'
 
 import {
@@ -87,6 +94,7 @@ export type CrawlOptions = {
   deadlineMs?: number
   onPageReady?: (page: Page, targetUrl: string) => Promise<void>
   expectedSelector?: string
+  responseType?: 'json'
   navigationGuard?: (url: string) => void | Promise<void>
   /** Return false to skip an embedded request without failing the main page. */
   requestGuard?: (url: string) => boolean | void | Promise<boolean | void>
@@ -117,6 +125,7 @@ export type CrawlRequestOptions = {
   deadlineMs?: number
   onPageReady?: (page: Page, targetUrl: string) => Promise<void>
   expectedSelector?: string
+  responseType?: 'json'
   navigationGuard?: (url: string) => void | Promise<void>
   requestGuard?: (url: string) => boolean | void | Promise<boolean | void>
   onResourceError?: (error: CrawlHttpError | CrawlContentError) => void | Promise<void>
@@ -177,6 +186,7 @@ export const USAGE_TEXT = [
   '',
   '  --allow-origin=<origin>    Permit an additional top-level redirect origin. Repeat as needed.',
   '  --timeout=<ms>             Request a worker navigation timeout.',
+  '  --response-type=json      Return the original JSON document.',
   '  --expect-selector=<css>    Require matching HTML content.',
   '  --extra-block-status=<n>   Select an additional blocked status for this request.',
   '  --browser-version         Show the CLI version plus the real browser type/version in use.',
@@ -205,6 +215,7 @@ export function isChromlerOption(value: string): boolean {
     value.startsWith('--block-resources=') ||
     value.startsWith('--fingerprint-profile=') ||
     value.startsWith('--proxy=') ||
+    value.startsWith('--response-type=') ||
     value.startsWith('--expect-selector=') ||
     value === '--no-sandbox'
   )
@@ -399,6 +410,7 @@ export function createCrawlOptions(requestOptions: CrawlRequestOptions = {}): Cr
     deadlineMs: requestOptions.deadlineMs,
     onPageReady: requestOptions.onPageReady,
     expectedSelector: requestOptions.expectedSelector,
+    responseType: requestOptions.responseType,
     navigationGuard: requestOptions.navigationGuard,
     requestGuard: requestOptions.requestGuard,
     onResourceError: requestOptions.onResourceError,
@@ -543,6 +555,8 @@ async function launchBrowser(
     {
       args: getBrowserLaunchArgs(options, browserFingerprintProfile),
       browser: 'chrome',
+      pipe: true,
+      enableExtensions: true,
       executablePath: options.executablePath,
       headless: options.headless,
       timeout: options.timing.launchTimeoutMs,
@@ -898,7 +912,7 @@ async function crawlPage(
   const signal = AbortSignal.any([failure.signal, ...(options.signal ? [options.signal] : [])])
   const blockedResourceUrls = new Set<string>()
   const blockedResourceOrigins = new Set<string>()
-  let images: Awaited<ReturnType<typeof captureImageResponse>> | undefined
+  let capture: Awaited<ReturnType<typeof captureDocumentResponse>> | undefined
   options.diagnostics?.setPage(page, runtime, profile.id)
   let closingPage: Promise<void> | undefined
   const closePage = () => (closingPage ??= closePageQuietly(page, options.timing.closeTimeoutMs))
@@ -925,16 +939,21 @@ async function crawlPage(
       profile,
       runtime.versionString,
       (error) => failure.abort(error),
-      (request) => images?.respond(request),
+      (request) => capture?.respond(request),
     )
     const pageLoadTimeoutMs = remainingTimeout(options, options.pageLoadTimeoutMs)
-    images = await captureImageResponse(
+    capture = await captureDocumentResponse(
       page,
-      options.expectedSelector,
+      options,
       (error) => failure.abort(error),
       async (error) => {
         blockedResourceUrls.add(error.url)
-        if (error.retryAfterMs || error.status === 429) blockedResourceOrigins.add(new URL(error.url).origin)
+        if (
+          error.retryAfterMs ||
+          error.status === 429 ||
+          (error instanceof CrawlContentError && error.code === 'SITE_CHALLENGE')
+        )
+          blockedResourceOrigins.add(new URL(error.url).origin)
         await options.onResourceError?.(error)
       },
       progress,
@@ -948,23 +967,24 @@ async function crawlPage(
       signal,
       retryDelayMs: options.timing.retryDelayMs,
       maxRetryDelayMs: options.timing.maxRetryDelayMs,
-      pendingDenial: images.pendingDenial,
-      transfer: images.transfer,
+      pendingDenial: capture.pendingDenial,
+      transfer: capture.transfer,
       get retries() {
-        return images?.detected() || failure.signal.aborted ? 0 : options.retries
+        return capture?.detected() || failure.signal.aborted ? 0 : options.retries
       },
     }).catch((error: unknown) => {
-      images?.result()
+      capture?.result()
       throw error
     })
-    const image = images.result()
-    if (image) return { ...image, targetUrl, browserFingerprintProfile: profile, browserRuntimeInfo: runtime }
+    const direct = capture.result()
+    if (direct) return { ...direct, targetUrl, browserFingerprintProfile: profile, browserRuntimeInfo: runtime }
     // Cached documents may only be visible to Puppeteer's navigation observer.
     if (progress.upstreamStatus === undefined) {
-      progress.upstreamStatus = response.status()
-      progress.upstreamStatusText = response.statusText()
+      recordMainResponse(progress, response.status(), response.statusText(), response.headers()['cf-ray'])
     }
     const retryAfterMs = parseRetryAfter(response.headers()['retry-after'])
+    if (options.responseType === 'json')
+      throw new CrawlContentError('CONTENT_MISMATCH', response.url(), 'Missing original JSON response', retryAfterMs)
     setPhase('initial-content')
     validatePageContent(await readPageContent(page, options), page.url(), undefined, retryAfterMs)
     await waitForPageSettled(page, options, signal, setPhase)
@@ -973,18 +993,18 @@ async function crawlPage(
       await onPageReady(page, targetUrl)
     }
     setPhase('final-content')
-    const before = await images.document()
+    const before = await capture.document()
     const content = await readPageContent(page, options)
-    const document = await images.document()
+    const document = await capture.document()
     if (before.loader !== document.loader || before.url !== document.url)
       throw new Error('Main document changed during HTML capture')
-    const finalImage = images.result()
-    if (finalImage) return { ...finalImage, targetUrl, browserFingerprintProfile: profile, browserRuntimeInfo: runtime }
+    const finalDirect = capture.result()
+    if (finalDirect)
+      return { ...finalDirect, targetUrl, browserFingerprintProfile: profile, browserRuntimeInfo: runtime }
     const final = document.response
     const headers = Object.fromEntries(Object.entries(final.headers).map(([key, value]) => [key.toLowerCase(), value]))
     const finalRetryAfter = parseRetryAfter(headers['retry-after'])
-    progress.upstreamStatus = final.status
-    progress.upstreamStatusText = final.statusText
+    recordMainResponse(progress, final.status, final.statusText, headers['cf-ray'])
     setPhase('validation')
     if ((final.status < 200 || final.status >= 300) && final.status !== 304) {
       validatePageContent(content, document.url, undefined, finalRetryAfter)
@@ -1009,12 +1029,12 @@ async function crawlPage(
     // The attempt timer can interrupt a later navigation, including during final HTML capture.
     // Keep the first abort reason so page teardown cannot mask it with a protocol error.
     const error: unknown = signal.aborted ? signal.reason : caught
-    throw rememberCrawlFailure(navigationFailure(error, images?.pendingDenial()), progress)
+    throw rememberCrawlFailure(navigationFailure(error, capture?.pendingDenial()), progress)
   } finally {
     options.diagnostics?.setPage()
     signal.removeEventListener('abort', abort)
     await closePage()
-    await images?.close()
+    await capture?.close()
   }
 }
 
@@ -1025,6 +1045,7 @@ export async function createChromlerSession(requestOptions: CrawlRequestOptions 
     options?: Pick<
       CrawlRequestOptions,
       | 'expectedSelector'
+      | 'responseType'
       | 'pageLoadTimeoutMs'
       | 'signal'
       | 'deadlineMs'
@@ -1058,6 +1079,7 @@ export async function createChromlerSession(requestOptions: CrawlRequestOptions 
         if (crawling) throw new Error('A browser session supports only one crawl at a time')
         crawling = true
         const effective = { ...options, ...overrides }
+        let removeRules: (() => Promise<void>) | undefined
         const abortPreparation = () => {
           // Context/page creation can hang before there is a page available to close.
           void close().catch(() => undefined)
@@ -1085,6 +1107,8 @@ export async function createChromlerSession(requestOptions: CrawlRequestOptions 
               throw rememberCrawlFailure(error, { phase: 'browser-context' })
             }
           }
+          // Rules apply to the browser. Install only for this serialized JSON crawl.
+          if (effective.responseType === 'json') removeRules = await installJsonEncodingRules(browser)
           effective.networkIdleTimeoutMs =
             requestOptions.networkIdleTimeoutMs ?? getNetworkIdleTimeoutMs(effective.pageLoadTimeoutMs)
           return await crawlPage(
@@ -1104,6 +1128,8 @@ export async function createChromlerSession(requestOptions: CrawlRequestOptions 
           throw error
         } finally {
           effective.signal?.removeEventListener('abort', abortPreparation)
+          // Never reuse a browser whose normal content decoding could not be restored.
+          if (removeRules) await removeRules().catch(close)
           crawling = false
         }
       },
@@ -1149,6 +1175,10 @@ async function handleDefaultCrawlMode(parsedCliArguments: ParsedCliArguments): P
         case '--extra-block-status':
           statuses.push(parsePositiveInteger(value, NaN))
           break
+        case '--response-type':
+          if (value !== 'json') throw new Error('Expected --response-type=json')
+          options.responseType = value
+          break
         case '--expect-selector':
           options.expectedSelector = value
           break
@@ -1162,6 +1192,7 @@ async function handleDefaultCrawlMode(parsedCliArguments: ParsedCliArguments): P
     }
     const result = await crawl(targetUrl, { ...options, allowedOrigins: [...origins], extraBlockStatuses: statuses })
     if (result.encoding === 'base64') process.stdout.write(Buffer.from(result.content, 'base64'))
+    else if (options.responseType === 'json') process.stdout.write(result.content)
     else console.log(result.content)
   } catch (error) {
     console.error('Crawl failed:', publicErrorMessage((error as Error).message))

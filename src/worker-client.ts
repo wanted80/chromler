@@ -3,12 +3,20 @@ import type { CrawlResult } from './chromler.ts'
 import { publicErrorMessage } from './crawl-failure.ts'
 
 export const crawlResultType = 'application/vnd.chromler.crawl+json'
-const requestKeys = new Set(['allowedOrigins', 'extraBlockStatuses', 'pageLoadTimeoutMs', 'expectedSelector', 'signal'])
+const requestKeys = new Set([
+  'allowedOrigins',
+  'extraBlockStatuses',
+  'pageLoadTimeoutMs',
+  'expectedSelector',
+  'responseType',
+  'signal',
+])
 export type WorkerCrawlOptions = {
   allowedOrigins?: readonly string[]
   extraBlockStatuses?: readonly number[]
   pageLoadTimeoutMs?: number
   expectedSelector?: string
+  responseType?: 'json'
   signal?: AbortSignal
 }
 
@@ -30,6 +38,7 @@ export async function crawl(targetUrl: string, options: WorkerCrawlOptions = {})
     extraBlockStatuses: options.extraBlockStatuses,
     timeoutMs: options.pageLoadTimeoutMs,
     expectedSelector: options.expectedSelector,
+    responseType: options.responseType,
   })
   const port = Number(process.env.CHROMLER_API_PORT ?? 3000)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid local worker port')

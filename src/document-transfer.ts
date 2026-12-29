@@ -6,7 +6,7 @@ import { CrawlContentError } from './content-validation.ts'
 import { abortable } from './deadline.ts'
 
 type Paused = Protocol.Fetch.RequestPausedEvent
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
+export const MAX_DOCUMENT_BYTES = 5 * 1024 * 1024
 
 /** IO.read EOF alone also occurs on a broken connection. For responses without a comparable
  * byte count, let Chromium finish the original transfer as an inert, context-local attachment.
@@ -35,7 +35,7 @@ async function download(
       })
       browser.on('Browser.downloadProgress', ({ guid, receivedBytes, state }) => {
         if (guid !== id) return
-        if (receivedBytes > MAX_IMAGE_BYTES) reject(tooLarge())
+        if (receivedBytes > MAX_DOCUMENT_BYTES) reject(tooLarge())
         else if (state === 'completed') resolve(guid)
         else if (state === 'canceled') reject(incomplete())
       })
@@ -59,7 +59,7 @@ async function download(
     id = undefined
     const file = await open(join(directory, guid), 'r')
     try {
-      if ((await file.stat()).size > MAX_IMAGE_BYTES) throw tooLarge()
+      if ((await file.stat()).size > MAX_DOCUMENT_BYTES) throw tooLarge()
       return await file.readFile()
     } finally {
       await file.close()

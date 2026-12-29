@@ -1,4 +1,5 @@
 import { crawlResultType } from './worker-client.ts'
+import { MAX_DOCUMENT_BYTES } from './document-transfer.ts'
 import { createServer, type IncomingMessage } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import type { Page } from 'puppeteer'
@@ -25,7 +26,7 @@ import {
 import { VpnRecovery, createTunnelControl, createTunnelStatus } from './vpn-recovery.ts'
 import { canRetry } from './navigation.ts'
 import { abortable, deadlineError } from './deadline.ts'
-import { responseDelay, SitePolicy, WorkerError } from './worker-policy.ts'
+import { SitePolicy, WorkerError } from './worker-policy.ts'
 
 import { BrowserUpdates } from './browser-updates.ts'
 import { checkBrowserCompatibility } from './browser-compatibility.ts'
@@ -45,10 +46,11 @@ type CrawlJob = {
   allowedOrigins: ReadonlySet<string>
   extraBlockStatuses: ReadonlySet<number>
   expectedSelector?: string
+  responseType?: 'json'
   timeoutMs: number
   onPageReady?: (page: Page, targetUrl: string) => Promise<void>
 }
-type FailedAttempt = { phase: string; elapsedMs: number; upstreamStatus?: number }
+type FailedAttempt = { phase: string; elapsedMs: number; upstreamStatus?: number; cfRay?: string }
 const MAX_REPORTED_FAILED_ATTEMPTS = 16
 type QueueEntry = {
   job: CrawlJob
@@ -97,8 +99,8 @@ export type WorkerOptions = Partial<typeof requestDefaults> & {
 
 function serializeError(
   error: unknown,
+  policy: SitePolicy,
   extraBlockStatuses?: ReadonlySet<number>,
-  rateLimitCooldownMs = requestDefaults.rateLimitCooldownMs,
 ): {
   status: number
   error: {
@@ -107,6 +109,7 @@ function serializeError(
     retryAfterMs: number | null
     upstreamStatus?: number
     upstreamStatusText?: string
+    cfRay?: string
     phase?: string
     originalError?: ReturnType<typeof originalErrorDetails>
   }
@@ -130,7 +133,7 @@ function serializeError(
         ...details,
         code: error.code,
         message: error.message,
-        retryAfterMs: responseDelay(error, rateLimitCooldownMs),
+        retryAfterMs: policy.responseDelay(error),
       },
     }
   if (error instanceof CrawlHttpError)
@@ -147,7 +150,7 @@ function serializeError(
         message: publicErrorMessage(error.message),
         upstreamStatus: error.status,
         upstreamStatusText: publicErrorMessage(error.statusText),
-        retryAfterMs: responseDelay(error, rateLimitCooldownMs),
+        retryAfterMs: policy.responseDelay(error),
       },
     }
   const originalError = originalErrorDetails(error)
@@ -194,7 +197,12 @@ export async function createWorker(options: WorkerOptions) {
   const diagnostics = options.diagnostics?.enabled
     ? new CrawlDiagnostics(options.diagnostics.demandRetentionMs ?? options.diagnostics.pollIntervalMs * 3)
     : undefined
-  const policy = new SitePolicy(options.statePath, options.minIntervalMs ?? 2000, timing.rateLimitCooldownMs)
+  const policy = new SitePolicy(
+    options.statePath,
+    options.minIntervalMs ?? 2000,
+    timing.rateLimitCooldownMs,
+    timing.challengeCooldownMs,
+  )
   await policy.load()
   const queue: QueueEntry[] = []
   const shutdown = new AbortController()
@@ -458,6 +466,7 @@ export async function createWorker(options: WorkerOptions) {
         phase: progress.phase,
         elapsedMs: Math.round(performance.now() - started),
         ...(progress.upstreamStatus === undefined ? {} : { upstreamStatus: progress.upstreamStatus }),
+        ...(progress.cfRay ? { cfRay: progress.cfRay } : {}),
       }
       const history = entry.failedAttempts
       if (history) {
@@ -564,6 +573,7 @@ export async function createWorker(options: WorkerOptions) {
           return recorded
         },
         expectedSelector: entry.job.expectedSelector,
+        responseType: entry.job.responseType,
         pageLoadTimeoutMs: Math.max(1, Math.min(entry.job.timeoutMs, entry.deadline - Date.now())),
         signal: attemptSignal,
         deadlineMs: attemptDeadline,
@@ -571,7 +581,7 @@ export async function createWorker(options: WorkerOptions) {
       progress.phase = 'result-processing'
       progress.upstreamStatus = result.status
       await Promise.all(resourcePolicies)
-      if (Buffer.byteLength(result.content, result.encoding ?? 'utf8') > 5 * 1024 * 1024)
+      if (Buffer.byteLength(result.content, result.encoding ?? 'utf8') > MAX_DOCUMENT_BYTES)
         throw new WorkerError('CONTENT_TOO_LARGE', 'Response content exceeds 5 MiB', 422)
       await recordFailure(visited)
       entry.signal.throwIfAborted()
@@ -588,7 +598,7 @@ export async function createWorker(options: WorkerOptions) {
       else diagnostics?.finishIdle()
       entry.resolve(result)
     } catch (caught) {
-      const outcome = serializeError(caught, entry.job.extraBlockStatuses, timing.rateLimitCooldownMs).error
+      const outcome = serializeError(caught, policy, entry.job.extraBlockStatuses).error
       progress.phase = outcome.phase ?? progress.phase
       if (outcome.upstreamStatus !== undefined) progress.upstreamStatus = outcome.upstreamStatus
       const failedAttempt = recordAttempt()
@@ -607,9 +617,7 @@ export async function createWorker(options: WorkerOptions) {
       // Preserve the failed phase before a retry replaces the current observation.
       if (diagnostics?.active) {
         const code =
-          error === caught
-            ? outcome.code
-            : serializeError(error, entry.job.extraBlockStatuses, timing.rateLimitCooldownMs).error.code
+          error === caught ? outcome.code : serializeError(error, policy, entry.job.extraBlockStatuses).error.code
         diagnostics.finish({ code, ...failedAttempt })
       } else diagnostics?.finishIdle()
       const rotate =
@@ -832,14 +840,17 @@ export async function createWorker(options: WorkerOptions) {
     const input = body as Record<string, unknown>
     if (
       Object.keys(input).some(
-        (key) => !['url', 'allowedOrigins', 'extraBlockStatuses', 'expectedSelector', 'timeoutMs'].includes(key),
+        (key) =>
+          !['url', 'allowedOrigins', 'extraBlockStatuses', 'expectedSelector', 'responseType', 'timeoutMs'].includes(
+            key,
+          ),
       ) ||
       typeof input.url !== 'string' ||
       input.url.length > 8192
     ) {
       throw new WorkerError(
         'INVALID_REQUEST',
-        'Only url, allowedOrigins, extraBlockStatuses, expectedSelector, and timeoutMs are accepted',
+        'Only url, allowedOrigins, extraBlockStatuses, expectedSelector, responseType, and timeoutMs are accepted',
         400,
       )
     }
@@ -875,6 +886,10 @@ export async function createWorker(options: WorkerOptions) {
     ) {
       throw new WorkerError('INVALID_REQUEST', 'expectedSelector must be a nonempty CSS selector', 400)
     }
+    if (input.responseType !== undefined && input.responseType !== 'json')
+      throw new WorkerError('INVALID_REQUEST', 'responseType must be "json" when provided', 400)
+    if (input.responseType === 'json' && input.expectedSelector !== undefined)
+      throw new WorkerError('INVALID_REQUEST', 'JSON responses cannot use expectedSelector', 400)
     const timeoutMs = input.timeoutMs ?? timing.navigationTimeoutMs
     if (
       typeof timeoutMs !== 'number' ||
@@ -893,6 +908,7 @@ export async function createWorker(options: WorkerOptions) {
       allowedOrigins: new Set(input.allowedOrigins),
       extraBlockStatuses: new Set(extraBlockStatuses as number[]),
       expectedSelector: input.expectedSelector,
+      responseType: input.responseType,
       timeoutMs,
     }
   }
@@ -1000,7 +1016,7 @@ export async function createWorker(options: WorkerOptions) {
         })
       } else if (!response.destroyed) {
         response.writeHead(200, {
-          'Content-Type': result.encoding === 'base64' ? result.contentType! : 'text/html; charset=utf-8',
+          'Content-Type': result.contentType ?? 'text/html; charset=utf-8',
           ...(result.encoding === 'base64' ? { 'Content-Disposition': 'attachment' } : {}),
           // Returning downloaded markup must not make it executable on the API's origin.
           'Content-Security-Policy': "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'",
@@ -1008,7 +1024,7 @@ export async function createWorker(options: WorkerOptions) {
         response.end(result.encoding === 'base64' ? Buffer.from(result.content, 'base64') : result.content)
       }
     })().catch((error: unknown) => {
-      const result = serializeError(error, job?.extraBlockStatuses, timing.rateLimitCooldownMs)
+      const result = serializeError(error, policy, job?.extraBlockStatuses)
       if (result.error.retryAfterMs !== null)
         response.setHeader('Retry-After', Math.ceil(result.error.retryAfterMs / 1000))
       if (result.status === 413) response.setHeader('Connection', 'close')

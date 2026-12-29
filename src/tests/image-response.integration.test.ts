@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { createChromlerSession, CrawlContentError, CrawlHttpError } from '../chromler.ts'
-import { MAX_IMAGE_BYTES } from '../image-response.ts'
+import { MAX_DOCUMENT_BYTES } from '../document-transfer.ts'
 import { WorkerError } from '../worker-policy.ts'
 import { getBrowserProfileCountry } from '../browser-profiles/countries.ts'
 import { createWorker } from '../worker.ts'
@@ -193,9 +193,11 @@ await test(
     const site = await fixture((request, response) => {
       paths.push(request.url!)
       if (request.url === '/large-header')
-        response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': MAX_IMAGE_BYTES + 1 }).flushHeaders()
+        response
+          .writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': MAX_DOCUMENT_BYTES + 1 })
+          .flushHeaders()
       else if (request.url === '/large-body')
-        response.writeHead(200, { 'Content-Type': 'image/png' }).end(Buffer.alloc(MAX_IMAGE_BYTES + 1, 0x42))
+        response.writeHead(200, { 'Content-Type': 'image/png' }).end(Buffer.alloc(MAX_DOCUMENT_BYTES + 1, 0x42))
       else if (request.url === '/empty') response.writeHead(200, { 'Content-Type': 'image/png' }).end()
       else if (request.url === '/partial') {
         response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length + 100 }).write(png)

@@ -688,6 +688,38 @@ fn crawl_passes_request_options_in_stdin_and_protects_the_url_in_command_output(
 }
 
 #[test]
+fn crawl_forwards_json_response_type_independently_of_the_envelope() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    success(&fixture.install()?);
+    let args = [
+        "crawl",
+        "https://fixture.test/feed",
+        "--allow-origin",
+        "https://fixture.test",
+        "--response-type",
+        "json",
+    ];
+    for envelope in [false, true] {
+        let mut command = fixture.command();
+        command.args(args);
+        if envelope {
+            command.arg("--json");
+        }
+        success(&command.output()?);
+        let body: serde_json::Value =
+            serde_json::from_slice(&fs::read(fixture.root.path().join("crawl-body"))?)?;
+        assert_eq!(body["responseType"], "json");
+    }
+    let conflict = fixture
+        .command()
+        .args(args)
+        .args(["--expected-selector", "main"])
+        .output()?;
+    assert!(!conflict.status.success());
+    Ok(())
+}
+
+#[test]
 fn install_refuses_an_unmanaged_directory_or_launcher() -> io::Result<()> {
     let fixture = Fixture::new()?;
     fs::create_dir(&fixture.deployment)?;

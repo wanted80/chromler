@@ -1,22 +1,21 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { CDPSession, Page, Protocol } from 'puppeteer'
 
-import { CrawlContentError, validatePageContent } from './content-validation.ts'
-import type { CrawlProgress } from './crawl-failure.ts'
-import { documentTransfers, MAX_IMAGE_BYTES } from './document-transfer.ts'
+import { CrawlContentError, tryReadJsonContent, validatePageContent } from './content-validation.ts'
+import { recordMainResponse, type CrawlProgress } from './crawl-failure.ts'
+import { documentTransfers, MAX_DOCUMENT_BYTES } from './document-transfer.ts'
+import { decodeJsonBody } from './json-encoding.ts'
 import { CrawlHttpError, parseRetryAfter } from './navigation.ts'
 
-export { MAX_IMAGE_BYTES }
-
-export type ImageResponse = {
+type DirectResponse = {
   content: string
   contentType: string
-  encoding: 'base64'
+  encoding?: 'base64'
   finalUrl: string
   status: number
 }
 
-/** CDP exposes decompressed bytes. Bound each read before materializing the document. */
+/** Bound each read before materializing the document. */
 async function readBody(
   client: CDPSession,
   requestId: string,
@@ -24,7 +23,7 @@ async function readBody(
   expectedSize: number,
   retryAfterMs: number | null,
 ): Promise<Buffer> {
-  if (expectedSize > MAX_IMAGE_BYTES)
+  if (expectedSize > MAX_DOCUMENT_BYTES)
     throw new CrawlContentError('CONTENT_TOO_LARGE', url, 'Response exceeds 5 MiB', retryAfterMs)
   const { stream } = await client.send('Fetch.takeResponseBodyAsStream', { requestId })
   try {
@@ -34,7 +33,7 @@ async function readBody(
       const chunk = await client.send('IO.read', { handle: stream, size: 65536 })
       const bytes = Buffer.from(chunk.data, chunk.base64Encoded ? 'base64' : 'utf8')
       size += bytes.length
-      if (size > MAX_IMAGE_BYTES)
+      if (size > MAX_DOCUMENT_BYTES)
         throw new CrawlContentError('CONTENT_TOO_LARGE', url, 'Response exceeds 5 MiB', retryAfterMs)
       chunks.push(bytes)
       if (chunk.eof) {
@@ -50,10 +49,10 @@ async function readBody(
   }
 }
 
-/** Check responses before page scripts consume them; capture images before Chromium renders them. */
-export async function captureImageResponse(
+/** Check responses and capture direct downloads before Chromium renders them. */
+export async function captureDocumentResponse(
   page: Page,
-  expectedSelector: string | undefined,
+  { expectedSelector, responseType }: { expectedSelector?: string; responseType?: 'json' },
   fail: (error: unknown) => void,
   onResourceError: (error: CrawlHttpError | CrawlContentError) => Promise<void>,
   progress: CrawlProgress,
@@ -79,7 +78,7 @@ export async function captureImageResponse(
     if (event.type === 'Document' && event.frameId === frameTree.frame.id) documents.set(event.loaderId, event.response)
   })
   await client.send('Network.enable')
-  let image: ImageResponse | undefined
+  let result: DirectResponse | undefined
   let failure: unknown
   let detected = false
   const pending = new Set<Promise<void>>()
@@ -99,8 +98,7 @@ export async function captureImageResponse(
       const contentType = headers['content-type']?.split(';', 1)[0].trim().toLowerCase() ?? ''
       const status = event.responseStatusCode ?? 0
       if (mainDocument && status) {
-        progress.upstreamStatus = status
-        progress.upstreamStatusText = event.responseStatusText ?? ''
+        recordMainResponse(progress, status, event.responseStatusText ?? '', headers['cf-ray'])
       }
       const retryAfterMs = parseRetryAfter(headers['retry-after'])
       const response = {
@@ -146,19 +144,33 @@ export async function captureImageResponse(
           remaining -= interval
         }
       }
+      const json = responseType === 'json'
+      if (mainDocument && json && status >= 200 && status < 300) {
+        if (status === 204 || status === 205)
+          throw new CrawlContentError('CONTENT_MISMATCH', event.request.url, 'The JSON response is empty', retryAfterMs)
+        // A byte range can itself be valid JSON, for example the first digits of a longer number.
+        if (status === 206 || headers['content-range'] !== undefined)
+          throw new CrawlContentError(
+            'CONTENT_MISMATCH',
+            event.request.url,
+            'The JSON response is incomplete',
+            retryAfterMs,
+            status,
+          )
+      }
       if (!mainDocument || status < 200 || [204, 205, 304].includes(status) || redirect || !event.responseHeaders) {
         await client.send('Fetch.continueRequest', { requestId: event.requestId })
         return
       }
-      const isImage = /^image\/[a-z0-9.+-]+$/.test(contentType)
+      const direct = json || /^image\/[a-z0-9.+-]+$/.test(contentType)
       const expectedSize =
         !headers['transfer-encoding'] &&
-        (!headers['content-encoding'] || headers['content-encoding'] === 'identity') &&
+        (json || !headers['content-encoding'] || headers['content-encoding'] === 'identity') &&
         /^\d+$/.test(headers['content-length'] ?? '')
           ? Number(headers['content-length'])
           : null
       if (!local && expectedSize === null) {
-        if (isImage) {
+        if (direct) {
           detected = true
           setPhase('response-body')
         }
@@ -167,7 +179,7 @@ export async function captureImageResponse(
       }
       const body = () =>
         local?.bytes ?? readBody(client, event.requestId, event.request.url, expectedSize!, retryAfterMs)
-      if (!isImage) {
+      if (!direct) {
         // A document sandbox without allow-popups also covers links, nested frames and user gestures.
         const sandbox =
           'sandbox allow-same-origin allow-forms allow-modals allow-downloads allow-pointer-lock allow-presentation allow-orientation-lock allow-top-navigation'
@@ -198,32 +210,42 @@ export async function captureImageResponse(
           throw new CrawlContentError(
             'CONTENT_MISMATCH',
             event.request.url,
-            'An image response cannot satisfy an expected HTML selector',
+            json
+              ? 'A JSON response cannot satisfy an expected HTML selector'
+              : 'An image response cannot satisfy an expected HTML selector',
+            retryAfterMs,
           )
         }
         const previousPhase = progress.phase
         setPhase('response-body')
-        const bytes = await body()
-        const size = bytes.length
+        const received = await body()
+        const bytes = json
+          ? await decodeJsonBody(received, headers['content-encoding'], event.request.url, retryAfterMs)
+          : received
         if (progress.phase === 'response-body') setPhase(previousPhase)
-        // Inspect textual denial markup even when a server labels it as an image.
-        if (contentType === 'image/svg+xml' || /^\s*</.test(bytes.subarray(0, 256).toString('utf8'))) {
-          validatePageContent(bytes.toString('utf8'), event.request.url)
-        }
-        if (status >= 300) throw new CrawlHttpError(response)
-        if (!size) throw new CrawlContentError('CONTENT_MISMATCH', event.request.url, 'The image response is empty')
-        image = {
-          content: bytes.toString('base64'),
-          encoding: 'base64',
-          contentType,
-          finalUrl: event.request.url,
-          status,
+        const finalUrl = event.request.url + (event.request.urlFragment ?? '')
+        if (json) {
+          // A valid JSON error can contain HTML examples without being a challenge page.
+          const content = tryReadJsonContent(bytes, finalUrl, retryAfterMs)
+          if (status >= 300) throw new CrawlHttpError(response)
+          if (content === undefined)
+            throw new CrawlContentError(
+              'CONTENT_MISMATCH',
+              finalUrl,
+              'Expected a valid UTF-8 JSON response',
+              retryAfterMs,
+            )
+          result = { content, contentType: 'application/json', finalUrl, status }
+        } else {
+          if (contentType === 'image/svg+xml' || /^\s*</.test(bytes.subarray(0, 256).toString('utf8')))
+            validatePageContent(bytes.toString('utf8'), finalUrl, undefined, retryAfterMs)
+          if (status >= 300) throw new CrawlHttpError(response)
+          if (!bytes.length)
+            throw new CrawlContentError('CONTENT_MISMATCH', finalUrl, 'The image response is empty', retryAfterMs)
+          result = { content: bytes.toString('base64'), encoding: 'base64', contentType, finalUrl, status }
         }
       } catch (error) {
-        failure =
-          error instanceof CrawlContentError
-            ? new CrawlContentError(error.code, error.url, error.message, retryAfterMs)
-            : error
+        failure = error
       }
       // Keep the original bytes out of the renderer: SVG scripts and linked assets never execute.
       await client.send('Fetch.fulfillRequest', {
@@ -258,7 +280,7 @@ export async function captureImageResponse(
     pendingDenial: () => pendingDenial,
     result: () => {
       if (failure) throw failure
-      return image
+      return result
     },
     close: async () => {
       closing.abort()

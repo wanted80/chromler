@@ -13,6 +13,19 @@ export class CrawlContentError extends Error {
   }
 }
 
+/** Validate the original text without rounding numbers or changing whitespace and escape sequences. */
+export function tryReadJsonContent(bytes: Buffer, url: string, retryAfterMs: number | null): string | undefined {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    JSON.parse(text)
+    return text
+  } catch {
+    // Error pages can arrive with a JSON media type. Keep parser excerpts out of diagnostics.
+    validatePageContent(bytes.toString('utf8'), url, undefined, retryAfterMs)
+    return undefined
+  }
+}
+
 /** Recognize explicit challenge pages, not incidental CAPTCHA scripts on real pages. */
 export function validatePageContent(
   html: string,
