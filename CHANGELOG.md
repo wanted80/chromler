@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/wanted80/chromler/compare/v1.3.0...v1.4.0) (2026-12-29)
+
+
+### Features
+
+* **worker:** skip idle waits for rendered JSON and explain slow HTTP responses ([#20](https://github.com/wanted80/chromler/issues/20)) ([cad9b37](https://github.com/wanted80/chromler/commit/cad9b379cc6b7d032eadc2f2e1242aa448246408))
+
 ## [1.3.0](https://github.com/wanted80/chromler/compare/v1.2.1...v1.3.0) (2026-12-29)
 
 
