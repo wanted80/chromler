@@ -189,6 +189,43 @@ await test(
   },
 )
 
+await test('the rendered JSON viewer keeps its HTML without waiting for idle network activity', async () => {
+  const diagnostics = new CrawlDiagnostics(15000)
+  await withServer(
+    (request, response) => {
+      if (request.url === '/html')
+        return response.writeHead(200, { 'Content-Type': 'text/html' }).end('<main>Ready</main>')
+      if (request.url === '/refresh') response.setHeader('Refresh', '60; url=/html')
+      response.setHeader('Content-Type', 'application/json; charset=utf-8')
+      return response.end('{"horse":"A  & B"}')
+    },
+    async (url) => {
+      const session = await createChromlerSession({ diagnostics, retries: 0, timing: { networkIdleTimeMs: 20 } })
+      diagnostics.demand()
+      try {
+        for (const [path, options] of [
+          ['', {}],
+          ['html', {}],
+          ['selector', { expectedSelector: 'body pre' }],
+          ['hook', { onPageReady: async () => {} }],
+          ['refresh', {}],
+        ] as const) {
+          diagnostics.begin(url + path)
+          const result = await session.crawl(url + path, options)
+          const timings = diagnostics.snapshot().active!.timingsMs
+          if (path === 'html') assert.match(result.content, /<main>Ready<\/main>/)
+          else assert.match(result.content, /<pre\b[^>]*>\{"horse":"A {2}&amp; B"\}<\/pre>/)
+          assert.equal('network-idle' in timings, path !== '', path)
+          assert.equal('page-ready' in timings, path === 'hook', path)
+        }
+      } finally {
+        diagnostics.release()
+        await session.close()
+      }
+    },
+  )
+})
+
 await test('an optional network-idle timeout does not fail or repeat a loaded page', { timeout: 30000 }, async () => {
   let pageRequests = 0
   let streamStartedAt = 0

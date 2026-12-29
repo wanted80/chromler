@@ -113,7 +113,8 @@ the UTF-8 body even if the server labels it as plain text. The raw response uses
 partial response (including HTTP 206), invalid JSON or an HTML page returns HTTP 422
 `CONTENT_MISMATCH`. Challenges and HTTP failures retain their usual error codes. A JSON string
 containing HTML does not trigger challenge detection. Omitting `responseType` preserves the browser's
-usual rendering.
+usual rendering. For `application/json` the worker skips the optional network-idle wait after DOM
+readiness unless a selector, page hook or HTTP refresh requires the usual page processing.
 
 For each JSON crawl, Chromler loads a temporary, script-free Chromium extension that lets the
 worker check the compressed main document before decoding it. This uses the original browser request.
