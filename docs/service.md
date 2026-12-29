@@ -104,17 +104,21 @@ arbitrary response headers are not forwarded to the local client.
 ### Final errors
 
 Errors retain `{error: {code, message, retryAfterMs, upstreamStatus?}}` and add diagnostic fields when
-available: `upstreamStatusText`, `phase`, and `originalError`. `message` includes the original HTTP
+available, including `upstreamStatusText`, `phase`, `cfRay` and `originalError`. `message` includes the original HTTP
 status/reason phrase or browser/network exception message instead of a generic crawl failure.
 `originalError` contains `name`, `message`, an optional system `code` and up to two nested `cause`
 objects. Messages are bounded to 1024 characters with URLs, credential assignments and authentication
-headers redacted; stack traces, response bodies and upstream headers are not returned.
+headers redacted. Stack traces, response bodies and raw header lists are excluded.
+When the main document supplies a valid Cloudflare Ray ID, `cfRay` identifies the request for
+the site operator. The worker accepts 16 hexadecimal digits with an optional three-letter
+data center suffix such as `-AMS`. Missing or malformed values are omitted.
 Failures before navigation can report `vpn-check`, `browser-readiness`, `browser-context` or
 `page-creation` as the phase. If a request expires waiting for browser startup, its 504 response
 includes the `browser-readiness` phase and the most recent startup exception when available.
 
 A failed request can include `error.failedAttempts`, with up to the 16 most recent failed runs in
-chronological order. Each entry reports `phase`, `elapsedMs`, and `upstreamStatus` when observed.
+chronological order. Each entry reports `phase`, `elapsedMs`, and, when available, the attempt's
+own `upstreamStatus` and `cfRay`. Active diagnostics also include the Ray ID in the failed outcome.
 Elapsed time starts at the attempt's VPN check and excludes queue and between-attempt waits. When
 the total deadline interrupts an active attempt, the 504 includes its phase, elapsed time, and any
 main-document status observed by that instant. Other failed attempts include browser cleanup time.

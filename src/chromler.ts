@@ -14,7 +14,13 @@ export { CrawlContentError } from './content-validation.ts'
 import { type CrawlDiagnostics } from './diagnostics.ts'
 import { crawl, type WorkerCrawlOptions } from './worker-client.ts'
 export { crawl, type WorkerCrawlOptions } from './worker-client.ts'
-import { publicErrorMessage, type CrawlProgress, crawlFailureContext, rememberCrawlFailure } from './crawl-failure.ts'
+import {
+  recordMainResponse,
+  publicErrorMessage,
+  type CrawlProgress,
+  crawlFailureContext,
+  rememberCrawlFailure,
+} from './crawl-failure.ts'
 import { captureImageResponse } from './image-response.ts'
 import { resolveNativeProfile } from './browser-profiles/native.ts'
 
@@ -966,8 +972,7 @@ async function crawlPage(
     if (image) return { ...image, targetUrl, browserFingerprintProfile: profile, browserRuntimeInfo: runtime }
     // Cached documents may only be visible to Puppeteer's navigation observer.
     if (progress.upstreamStatus === undefined) {
-      progress.upstreamStatus = response.status()
-      progress.upstreamStatusText = response.statusText()
+      recordMainResponse(progress, response.status(), response.statusText(), response.headers()['cf-ray'])
     }
     const retryAfterMs = parseRetryAfter(response.headers()['retry-after'])
     setPhase('initial-content')
@@ -988,8 +993,7 @@ async function crawlPage(
     const final = document.response
     const headers = Object.fromEntries(Object.entries(final.headers).map(([key, value]) => [key.toLowerCase(), value]))
     const finalRetryAfter = parseRetryAfter(headers['retry-after'])
-    progress.upstreamStatus = final.status
-    progress.upstreamStatusText = final.statusText
+    recordMainResponse(progress, final.status, final.statusText, headers['cf-ray'])
     setPhase('validation')
     if ((final.status < 200 || final.status >= 300) && final.status !== 304) {
       validatePageContent(content, document.url, undefined, finalRetryAfter)

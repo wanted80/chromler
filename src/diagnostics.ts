@@ -22,7 +22,7 @@ export function boundedSnapshot(value: unknown): string {
   })
 }
 
-type Outcome = { code: string; upstreamStatus?: number; phase?: string; elapsedMs?: number }
+type Outcome = { code: string; upstreamStatus?: number; cfRay?: string; phase?: string; elapsedMs?: number }
 
 type Observation = {
   url: string
@@ -106,6 +106,7 @@ export class CrawlDiagnostics {
       this.current.outcome = {
         code: outcome.code.slice(0, 64),
         ...(outcome.upstreamStatus ? { upstreamStatus: outcome.upstreamStatus } : {}),
+        ...(outcome.cfRay ? { cfRay: outcome.cfRay } : {}),
         ...(outcome.phase ? { phase: outcome.phase.slice(0, 64) } : {}),
         ...(outcome.elapsedMs === undefined ? {} : { elapsedMs: outcome.elapsedMs }),
       }

@@ -48,7 +48,7 @@ type CrawlJob = {
   timeoutMs: number
   onPageReady?: (page: Page, targetUrl: string) => Promise<void>
 }
-type FailedAttempt = { phase: string; elapsedMs: number; upstreamStatus?: number }
+type FailedAttempt = { phase: string; elapsedMs: number; upstreamStatus?: number; cfRay?: string }
 const MAX_REPORTED_FAILED_ATTEMPTS = 16
 type QueueEntry = {
   job: CrawlJob
@@ -107,6 +107,7 @@ function serializeError(
     retryAfterMs: number | null
     upstreamStatus?: number
     upstreamStatusText?: string
+    cfRay?: string
     phase?: string
     originalError?: ReturnType<typeof originalErrorDetails>
   }
@@ -463,6 +464,7 @@ export async function createWorker(options: WorkerOptions) {
         phase: progress.phase,
         elapsedMs: Math.round(performance.now() - started),
         ...(progress.upstreamStatus === undefined ? {} : { upstreamStatus: progress.upstreamStatus }),
+        ...(progress.cfRay ? { cfRay: progress.cfRay } : {}),
       }
       const history = entry.failedAttempts
       if (history) {

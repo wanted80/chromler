@@ -2,7 +2,22 @@ export type CrawlProgress = {
   phase: string
   upstreamStatus?: number
   upstreamStatusText?: string
+  cfRay?: string
 }
+
+/** Keep the status and validated Ray ID together across redirects and later navigations. */
+export function recordMainResponse(
+  progress: CrawlProgress,
+  status: number,
+  statusText: string,
+  ray: string | undefined,
+): void {
+  progress.upstreamStatus = status
+  progress.upstreamStatusText = statusText
+  if (ray && /^[0-9a-f]{16}(?:-[a-z]{3})?$/i.test(ray)) progress.cfRay = ray
+  else delete progress.cfRay
+}
+
 type FailureContext = Partial<CrawlProgress> & { originalError?: ErrorCause }
 
 const contexts = new WeakMap<object, FailureContext>()

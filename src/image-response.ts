@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { CDPSession, Page, Protocol } from 'puppeteer'
 
 import { CrawlContentError, validatePageContent } from './content-validation.ts'
-import type { CrawlProgress } from './crawl-failure.ts'
+import { recordMainResponse, type CrawlProgress } from './crawl-failure.ts'
 import { documentTransfers, MAX_IMAGE_BYTES } from './document-transfer.ts'
 import { CrawlHttpError, parseRetryAfter } from './navigation.ts'
 
@@ -99,8 +99,7 @@ export async function captureImageResponse(
       const contentType = headers['content-type']?.split(';', 1)[0].trim().toLowerCase() ?? ''
       const status = event.responseStatusCode ?? 0
       if (mainDocument && status) {
-        progress.upstreamStatus = status
-        progress.upstreamStatusText = event.responseStatusText ?? ''
+        recordMainResponse(progress, status, event.responseStatusText ?? '', headers['cf-ray'])
       }
       const retryAfterMs = parseRetryAfter(headers['retry-after'])
       const response = {
