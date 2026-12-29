@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/wanted80/chromler/compare/v1.2.0...v1.2.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **vpn:** retry dropped Gluetun status reads and log verification outcomes ([#14](https://github.com/wanted80/chromler/issues/14)) ([8d050c0](https://github.com/wanted80/chromler/commit/8d050c0d663e65cbdd42b0108fe8630de722a9ae))
+
 ## [1.2.0](https://github.com/wanted80/chromler/compare/v1.1.3...v1.2.0) (2026-12-16)
 
 
