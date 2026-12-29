@@ -48,7 +48,7 @@ export class CrawlDiagnostics {
   private latest?: Observation
   private attachedAt = 0
   private observing = false
-  private phaseAt = 0
+  private phaseStartMs = 0
 
   constructor(private readonly lifetimeMs: number) {}
 
@@ -86,8 +86,11 @@ export class CrawlDiagnostics {
 
   setPhase(phase: string): void {
     if (this.current) {
-      this.current.timingsMs[this.phase] = Math.round(performance.now() - this.phaseAt)
-      this.phaseAt = performance.now()
+      // Navigation resumes after a body read. Accumulate each visit using the same rounded boundaries.
+      const elapsedMs = Math.round(performance.now() - this.attachedAt)
+      const { timingsMs } = this.current
+      timingsMs[this.phase] = (timingsMs[this.phase] ?? 0) + (elapsedMs - this.phaseStartMs)
+      this.phaseStartMs = elapsedMs
       this.current.phase = phase
     }
     this.phase = phase
@@ -102,7 +105,7 @@ export class CrawlDiagnostics {
   finish(outcome: Outcome, browser?: { name: string; version: string; profile: string }): void {
     if (this.current) {
       this.setPhase('finished')
-      this.current.timingsMs.observedTotal = Math.round(performance.now() - this.attachedAt)
+      this.current.timingsMs.observedTotal = this.phaseStartMs
       this.current.outcome = {
         code: outcome.code.slice(0, 64),
         ...(outcome.upstreamStatus ? { upstreamStatus: outcome.upstreamStatus } : {}),
@@ -137,12 +140,13 @@ export class CrawlDiagnostics {
     this.latest = undefined
     this.observing = false
     this.attachedAt = 0
-    this.phaseAt = 0
+    this.phaseStartMs = 0
   }
 
   private attach(): void {
     this.detach?.()
-    this.attachedAt = this.phaseAt = performance.now()
+    this.attachedAt = performance.now()
+    this.phaseStartMs = 0
     this.current = {
       url: sanitizedUrl(this.url),
       phase: this.phase,
