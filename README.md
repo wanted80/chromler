@@ -82,6 +82,17 @@ Chromler writes the rendered HTML to stdout. Add `--json` to get the content, fi
 status in a JSON response. If the page redirects to another approved origin, add it with another
 `--allow-origin` flag.
 
+### Save a JSON document
+
+```sh
+chromler crawl 'https://site.example/api/results' \
+  --allow-origin 'https://site.example' --response-type json > results.json
+```
+
+Chromler validates the original UTF-8 JSON and writes it to stdout before Chromium adds its HTML
+viewer. The [HTTP API](docs/service.md#successful-responses) accepts `"responseType": "json"` for
+the same result. Add `--json` only if you also want the worker's metadata envelope.
+
 ### Download an SVG directly
 
 ```sh

@@ -33,7 +33,8 @@ limit, including a launch that times out before a page opens. Site cooldowns als
 | `url`                | Required HTTPS URL within `allowedOrigins`, at most 8192 characters                                                                                                                           |
 | `allowedOrigins`     | Required 1–100 unique exact public HTTPS origins, including target and permitted top-level redirects; no path, wildcard, IP literal, credentials or nondefault port                           |
 | `extraBlockStatuses` | Optional 0–100 unique integer statuses 400–599, excluding built-in 403/429; main-document matches request rotation and retry when recovery is enabled, or end as `SITE_BLOCKED` when disabled |
-| `expectedSelector`   | Optional nonempty CSS selector, at most 1024 characters; images cannot satisfy it                                                                                                             |
+| `expectedSelector`   | Optional nonempty CSS selector, at most 1024 characters. Images cannot satisfy it.                                                                                                            |
+| `responseType`       | Optional. Set to `"json"` to capture the original JSON document. Combining it with `expectedSelector` returns HTTP 400 before navigation.                                                     |
 | `timeoutMs`          | Optional navigation timeout in milliseconds. Defaults to `chromler.navigationTimeoutMs` (45000). Accepts integers from 1000 to `chromler.maxRequestTimeoutMs` (60000 by default).             |
 
 `extraBlockStatuses` defaults to `[]`. Omission or an empty list adds no blocked statuses and never
@@ -77,7 +78,7 @@ A rejection stays associated with the exit verified for that attempt, even if a 
 check observes a different exit during cleanup. A later request
 can authorize response-triggered recovery only through a matching response on that request.
 Chromler saves a redirect's `Retry-After` before following it and retains the source cooldown
-if the destination falls outside the request's allowed origins. Successful HTML, image and
+if the destination falls outside the request's allowed origins. Successful HTML, JSON, image and
 embedded responses also set a cooldown when they include a positive `Retry-After`. The current
 response remains usable.
 
@@ -90,13 +91,39 @@ Rendered documents cannot open additional browser windows.
 
 ### Successful responses
 
-Without `Accept: application/json`, a page returns raw HTML with HTTP 200. A directly requested image
+By default, a page returns rendered HTML with HTTP 200. A directly requested image
 returns its original bytes and image MIME type with `Content-Disposition: attachment`. This includes
-SVG and compressed images. Chromler captures SVG before executing its document. HTML and decompressed
-image content are limited to 5 MiB. Responses carry `Cache-Control: no-store` and
-`X-Content-Type-Options: nosniff`. Raw HTML and image responses also carry a sandbox CSP.
+SVG and compressed images. Chromler captures SVG before executing its document. HTML, JSON and images
+are limited to 5 MiB after decompression. Responses carry `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`. Raw responses also carry a sandbox CSP.
 
-With `Accept: application/json`, pages return `{content, finalUrl, status, elapsedMs}`. Images add
+To save a JSON document, send a request like this to `POST /crawl`.
+
+```json
+{
+  "url": "https://catalog.example/api/results",
+  "allowedOrigins": ["https://catalog.example"],
+  "responseType": "json"
+}
+```
+
+Chromler captures the original main response before Chromium renders its JSON viewer. It validates
+the UTF-8 body even if the server labels it as plain text. The raw response uses
+`Content-Type: application/json` and preserves whitespace, escapes and number spelling. An empty body,
+partial response (including HTTP 206), invalid JSON or an HTML page returns HTTP 422
+`CONTENT_MISMATCH`. Challenges and HTTP failures retain their usual error codes. A JSON string
+containing HTML does not trigger challenge detection. Omitting `responseType` preserves the browser's
+usual rendering.
+
+For each JSON crawl, Chromler loads a temporary, script-free Chromium extension that lets the
+worker check the compressed main document before decoding it. This uses the original browser request.
+Chromler supports gzip, deflate, Brotli and Zstandard. An incomplete or corrupt compressed stream
+returns `CONTENT_MISMATCH`. The 5 MiB limit applies to both the encoded and decoded JSON body.
+Chromler removes the extension and its temporary files after the crawl.
+
+With `Accept: application/json`, pages and JSON documents return `{content, finalUrl, status, elapsedMs}`.
+For JSON documents, `content` holds the original JSON text as a string and `finalUrl` retains
+the URL fragment after redirects. Images add
 `encoding: "base64"` and `contentType`. `status` is the upstream status; `elapsedMs` includes queue,
 recovery and cooldown waits. Decode base64 image content to recover its bytes. Upstream cookies and
 arbitrary response headers are not forwarded to the local client.
@@ -122,15 +149,15 @@ own `upstreamStatus` and `cfRay`. Active diagnostics also include the Ray ID in 
 Elapsed time starts at the attempt's VPN check and excludes queue and between-attempt waits. When
 the total deadline interrupts an active attempt, the 504 includes its phase, elapsed time, and any
 main-document status observed by that instant. Other failed attempts include browser cleanup time.
-The phases distinguish navigation through `DOMContentLoaded`, streaming an
-image response body, reading rendered HTML, DOM and network-idle waits, and final content validation.
+The phases distinguish navigation through `DOMContentLoaded`, streaming a
+JSON or image response body, reading rendered HTML, DOM and network-idle waits, and final content validation.
 `expectedSelector` is checked against the captured HTML during validation.
 
 The API HTTP status describes the outcome of the request. `upstreamStatus` and `upstreamStatusText` describe
 the main-document response actually received, including a successful HTTP 200 if later HTML extraction
 fails. They are omitted when no upstream response was received; a timeout is not assigned a fictional
-HTTP status. These diagnostics do not require `debug.enabled`, and existing retry/recovery rules and
-error codes remain unchanged. For example, an upstream denial can return HTTP 502 with:
+HTTP status. These error fields are available even when `debug.enabled` is false.
+An upstream denial can return HTTP 502 with the following details.
 
 ```json
 {

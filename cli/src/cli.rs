@@ -113,7 +113,7 @@ pub(crate) enum Command {
 
 #[derive(Args)]
 pub(crate) struct CrawlOptions {
-    /// HTTPS page or image URL.
+    /// HTTPS page, JSON document or image URL.
     pub(crate) url: String,
     /// Exact permitted HTTPS origin. Repeat for permitted redirects.
     #[arg(long = "allow-origin", required = true)]
@@ -121,13 +121,16 @@ pub(crate) struct CrawlOptions {
     /// Wait for this CSS selector on a page.
     #[arg(long)]
     pub(crate) expected_selector: Option<String>,
+    /// Capture the original JSON document before Chromium renders it.
+    #[arg(long, value_parser = ["json"], conflicts_with = "expected_selector")]
+    pub(crate) response_type: Option<String>,
     /// Limit navigation time in milliseconds.
     #[arg(long)]
     pub(crate) timeout_ms: Option<u32>,
     /// Additional main-document blocked status. Repeat to select more than one.
     #[arg(long = "extra-block-status")]
     pub(crate) extra_block_statuses: Vec<u16>,
-    /// Return the JSON response including timing and upstream status.
+    /// Wrap the content in a JSON object with timing and upstream status.
     #[arg(long)]
     pub(crate) json: bool,
 }

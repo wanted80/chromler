@@ -11,11 +11,13 @@ docker compose -f compose.yaml -f compose.dev.yaml run --rm -T chromler https://
 Use a URL you have permission to crawl. Its origin is included in the request. Repeat
 `--allow-origin=https://…` for each permitted top-level redirect origin. `--expect-selector=<css>`,
 `--timeout=<ms>` and repeatable `--extra-block-status=<integer>` use the [worker API](service.md) limits.
-Successful pages go to stdout as HTML and images as their original bytes. Errors go to stderr.
+Successful pages go to stdout as HTML and images as their original bytes. Add `--response-type=json`
+to write the original validated JSON text. Omit `--expect-selector` for JSON. Errors go to stderr.
 Use `--help` for usage, `--version` for the CLI version, and `--browser-version` for the image browser version.
 
 The JavaScript `crawl(url, options)` client returns content and runtime metadata for the completed job.
-It accepts `allowedOrigins`, `extraBlockStatuses`, `expectedSelector`, `pageLoadTimeoutMs`, and an abort `signal`.
+It accepts `allowedOrigins`, `extraBlockStatuses`, `expectedSelector`, `responseType`, `pageLoadTimeoutMs`, and an abort `signal`.
+With `responseType: 'json'`, the result's `content` is the original JSON string.
 It connects to loopback port 3000 by default. From the host, set `CHROMLER_API_PORT` to the published API port.
 Set browser profile, navigation attempt limits and transport in the worker configuration.
 

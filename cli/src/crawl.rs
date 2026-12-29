@@ -34,6 +34,9 @@ pub(crate) fn submit(deployment: &Deployment, options: CrawlOptions) -> Result<(
     if let Some(selector) = options.expected_selector {
         request["expectedSelector"] = json!(selector);
     }
+    if let Some(response_type) = options.response_type {
+        request["responseType"] = json!(response_type);
+    }
     if let Some(timeout) = options.timeout_ms {
         request["timeoutMs"] = json!(timeout);
     }
