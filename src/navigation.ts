@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { type HTTPResponse, type Page, TimeoutError } from 'puppeteer'
+import { type HTTPResponse, type Page, ProtocolError, TimeoutError } from 'puppeteer'
 
 import { CrawlContentError, validatePageContent } from './content-validation.ts'
 import { browserTimingDefaults } from './operational-settings.ts'
@@ -59,9 +59,13 @@ export function canRetry(error: unknown, maxRetryDelayMs = MAX_RETRY_DELAY_MS): 
   )
 }
 
-/** A transport timeout cannot erase an HTTP denial already received for this main navigation. */
+/** Keep the main document's HTTP denial when the transport times out or Chromium races its cleanup. */
 export function navigationFailure(error: unknown, pending?: CrawlHttpError): unknown {
-  return pending && !(error instanceof CrawlHttpError) && canRetry(error) ? pending : error
+  if (!pending || error instanceof CrawlHttpError) return error
+  // Chromium can discard the interception before Fetch.failRequest aborts a stalled transfer.
+  const expiredAbort =
+    error instanceof ProtocolError && error.message === 'Protocol error (Fetch.failRequest): Invalid InterceptionId.'
+  return expiredAbort || canRetry(error) ? pending : error
 }
 
 export async function navigateWithRetries(
