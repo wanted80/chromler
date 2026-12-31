@@ -7,13 +7,12 @@
 - Do not introduce indefinite site pauses or require manual resume. Preserve timed site cooldowns across restarts, reconnections and exit-IP changes.
 - Coordinate configured browser VPN recovery through Gluetun's authenticated control API without restarting the worker or VPN container. Preserve the independent HTTP VPN and the two-VPN limit. Never expose the Docker socket to an application container.
 - Keep VPN keys and credentials out of Git, logs, and Docker images. Use the ignored `secrets/` directory and runtime mounts; preserve the original provider file.
-- Keep changes small and follow the existing TypeScript/ESM style. Use the pinned pnpm version and frozen lockfile inside Docker. Run the build, lint, formatting checks, and relevant tests before handing off changes.
+- Keep changes focused. Use the pinned Go toolchain and verified go.mod and go.sum in Docker. Run the build, vet, formatting checks and relevant tests before handing off changes.
 - Preserve unrelated user changes. Do not commit, push, or publish packages/images unless requested.
 
-## Rust skills
+## Go skill
 
-- Read [Apollo's Rust Best Practices](.agents/skills/rust-best-practices/SKILL.md) and its relevant chapters when writing or reviewing Rust.
-- Before porting code to Rust, read [Google's Migrate to Rust](.agents/skills/migrate-to-rust/SKILL.md). Run Rust formatting, lint, builds, and checks inside Docker.
+- Read and follow the [Go development skill](.agents/skills/golang/SKILL.md) when writing, porting or reviewing Go for the CLI or container services.
 
 ## Git
 
