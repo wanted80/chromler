@@ -4,7 +4,9 @@ Chromler renders HTML, retrieves original JSON documents and downloads images th
 local HTTP API. It runs Chromium in Docker, reuses browser sessions and handles retries,
 deadlines and site cooldowns. An optional HTTP proxy uses a separate WireGuard tunnel.
 
-Use the [terminal dashboard](docs/cli.md#dashboard) to check VPN exits, browser health and queue activity.
+Run [`chromler doctor`](docs/cli.md#check-a-deployment) to diagnose a deployment. The
+[terminal dashboard](docs/cli.md#dashboard) shows VPN exits, browser updates, queue activity
+and container resource usage.
 
 Upgrading an existing installation? Follow the [Go upgrade guide](docs/deployment.md#first-upgrade-to-the-go-runtime).
 Applications that imported `crawl()` need to [switch to the HTTP API](docs/cli.md#breaking-change-for-javascript-clients).

@@ -62,7 +62,9 @@ func TestMalformedAndEmptyInputs(t *testing.T) {
 	f.write("deployment/config.schema.json", `{"properties":{"futureSetting":{"type":"boolean"}}}`)
 	f.fail("config", "get", "futureSetting")
 	f.write("deployment/config.schema.json", `{"properties":{}}`)
-	if err := f.operate(options{cmd: "not-a-command"}); ExitCode(err) != 2 {
+	p, err := f.project("")
+	check(t, err)
+	if err := f.operate(p, options{cmd: "not-a-command"}); ExitCode(err) != 2 {
 		t.Fatal("unrecognized command accepted")
 	}
 	if err := printSetting([]byte("{"), "debug.enabled"); err == nil {

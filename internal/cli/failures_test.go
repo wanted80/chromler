@@ -37,8 +37,6 @@ func TestServicesStopAtFirstFailure(t *testing.T) {
 		{"swap-pools", "--wait-timeout 120 worker", "check-vpn"},
 		{"swap-pools", "check-vpn --role=browser", "check-vpn --role=http"},
 		{"down --prune-images", " down", "image prune"},
-		{"status", " ps -a", "ps --status running"},
-		{"status", "ps --status running -q worker", "dashboard-data"},
 	} {
 		t.Run(row.command+"_"+row.fail, func(t *testing.T) {
 			f.write("compose-log", "")
@@ -64,7 +62,14 @@ func TestServicesStopAtFirstFailure(t *testing.T) {
 func TestOwnerErrorsBlockMutation(t *testing.T) {
 	f := newFixture(t)
 	f.install()
-	for _, match := range []string{"ps --all --filter label=com.docker.compose.project=fixture", "label=com.docker.compose.project.working_dir=", "volume ls --quiet", "volume create", "config --format json"} {
+	for _, marker := range []string{"fail-containers-json", "fail-volumes", "fail-retained", "fail-volumes-create"} {
+		f.write(marker, "")
+		if err := f.command("start"); ExitCode(err) != 5 {
+			t.Fatalf("%s: %v", marker, err)
+		}
+		f.remove(marker)
+	}
+	for _, match := range []string{"context inspect", "config --format json"} {
 		t.Setenv("FAIL_MATCH", match)
 		f.fail("start")
 	}
@@ -92,7 +97,7 @@ func TestUpdatePreservesPreviousFilesOnDockerErrors(t *testing.T) {
 	f.install()
 	f.write("bundle/chromler", "replacement")
 	old := f.read("deployment/.env")
-	for _, match := range []string{"label=com.docker.compose.project.working_dir=", "pull version2", "create --pull never", "cp ", "rm ", "inspect-config", "config --images vpn"} {
+	for _, match := range []string{"context inspect", "pull version2", "create --pull never", "cp ", "rm ", "inspect-config", "fixture-vpn"} {
 		t.Setenv("FAIL_MATCH", match)
 		f.fail("update", "version2")
 		if f.read("deployment/.env") != old || f.read("bin/chromler") != "chromler" {
@@ -102,8 +107,6 @@ func TestUpdatePreservesPreviousFilesOnDockerErrors(t *testing.T) {
 	t.Setenv("FAIL_MATCH", "")
 	for _, row := range []struct{ match, reply string }{
 		{"create --pull never", "invalid-id"},
-		{"config --images vpn", ""},
-		{"config --images vpn", "--invalid"},
 		{"config --format json", "not-json"},
 	} {
 		t.Setenv("REPLY_MATCH", row.match)
@@ -111,6 +114,11 @@ func TestUpdatePreservesPreviousFilesOnDockerErrors(t *testing.T) {
 		f.fail("update", "version2")
 	}
 	t.Setenv("REPLY_MATCH", "")
+	for _, image := range []string{"", "--invalid"} {
+		t.Setenv("HTTP_VPN_IMAGE", image)
+		f.fail("update", "version2")
+	}
+	t.Setenv("HTTP_VPN_IMAGE", "fixture-vpn")
 	f.write("broken", "")
 	f.fail("update", "version2")
 	f.remove("broken")
@@ -275,7 +283,7 @@ func TestMissingDirectoriesAndUnsafeMetadata(t *testing.T) {
 		if _, err := d.lock(); err == nil {
 			t.Fatal("deployment locked without a parent directory")
 		}
-		if _, err := d.composeCmd("compose.yaml"); err == nil {
+		if _, err := d.composeCmd(t.Context(), "compose.yaml"); err == nil {
 			t.Fatal("resolved a missing directory")
 		}
 	}
@@ -336,6 +344,8 @@ func TestSetupFailuresStopTheUpdate(t *testing.T) {
 	t.Setenv("FAIL_MATCH", "")
 	f.remove("deployment/compose.yaml")
 	f.fail("browser", "status")
+	t.Setenv("FAIL_MATCH", "config --format json")
+	f.fail(f.installArgs("fixture")...)
 }
 
 func TestInvalidComposeConfiguration(t *testing.T) {
@@ -346,15 +356,19 @@ func TestInvalidComposeConfiguration(t *testing.T) {
 		t.Setenv("REPLY", response)
 		f.fail("outdated")
 		f.fail("config")
-		if _, err := f.serviceConfig(""); err == nil {
-			t.Fatal("missing worker bind accepted")
+		if p, err := f.project(""); err == nil {
+			if _, err := f.serviceConfig(p); err == nil {
+				t.Fatal("missing worker bind accepted")
+			}
 		}
 	}
 	reply := func(src string) {
 		t.Setenv("REPLY", fmt.Sprintf(`{"name":"fixture","services":{"worker":{"volumes":[{"type":"bind","target":"/app/config.jsonc","source":%q}]}}}`, src))
 	}
 	reply(f.path("config.jsonc"))
-	if p, err := f.configPath(""); err != nil || p != f.path("config.jsonc") {
+	project, err := f.project("")
+	check(t, err)
+	if p, err := f.configMount(project); err != nil || p != f.path("config.jsonc") {
 		t.Fatal("incorrect absolute path")
 	}
 	reply(f.path("missing"))

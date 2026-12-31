@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -15,14 +15,72 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/moby/moby/client"
 	"github.com/wanted80/chromler/internal/config"
 	"golang.org/x/term"
 )
 
 type vpnStatus struct {
-	Healthy, Verified       bool
-	FailureReason           *string
-	Source, Country, ExitIP string
+	Healthy       bool    `json:"healthy"`
+	Verified      bool    `json:"verified"`
+	FailureReason *string `json:"failureReason"`
+	Source        string  `json:"source"`
+	Country       string  `json:"country"`
+	ExitIP        string  `json:"exitIp"`
+	VerifiedAt    int64   `json:"verifiedAt,omitempty"`
+	NextRetryAt   int64   `json:"nextRetryAt,omitempty"`
+}
+
+type selection struct {
+	Version string `json:"version"`
+}
+
+type maintenanceStatus struct {
+	Phase      string     `json:"phase"`
+	Active     *selection `json:"active"`
+	Previous   *selection `json:"previous"`
+	Staged     *selection `json:"staged"`
+	LastWindow string     `json:"lastWindow,omitempty"`
+	LastError  string     `json:"lastError,omitempty"`
+	LastUpdate *struct {
+		Operation  string `json:"operation"`
+		Version    string `json:"version,omitempty"`
+		FinishedAt int64  `json:"finishedAt"`
+		ErrorCode  string `json:"errorCode,omitempty"`
+		Reason     string `json:"reason,omitempty"`
+	} `json:"lastUpdate"`
+}
+
+type workerStatus struct {
+	VPNMetadata    map[string]vpnStatus `json:"vpnMetadata"`
+	WorkerVersion  string               `json:"workerVersion"`
+	Active         bool                 `json:"active"`
+	BrowserProfile struct {
+		ID       string `json:"id"`
+		Locale   string `json:"locale"`
+		Timezone string `json:"timezone"`
+	} `json:"browserProfile"`
+	LastSuccessfulCrawl *struct {
+		ElapsedMs      int `json:"elapsedMs"`
+		WaitingMs      int `json:"waitingMs"`
+		HeadersMs      int `json:"headersMs"`
+		UpstreamStatus int `json:"upstreamStatus"`
+	} `json:"lastSuccessfulCrawl"`
+	Ready          bool              `json:"ready"`
+	ReadinessError string            `json:"readinessError,omitempty"`
+	BrowserVersion string            `json:"browserVersion"`
+	Queued         int               `json:"queued"`
+	Completed      int               `json:"completed"`
+	Failed         int               `json:"failed"`
+	CoolingSites   *int              `json:"coolingSites"`
+	Maintenance    maintenanceStatus `json:"maintenance"`
+	Recovery       struct {
+		Phase       string `json:"phase"`
+		TunnelPhase string `json:"tunnelPhase"`
+		LastError   string `json:"lastError,omitempty"`
+		RetryAt     int64  `json:"retryAt,omitempty"`
+		StateFailed bool   `json:"stateFailed"`
+	} `json:"recovery"`
 }
 
 type observation struct {
@@ -32,21 +90,14 @@ type observation struct {
 }
 
 type snapshot struct {
-	HTTPEnabled, DebugEnabled     bool
-	BrowserProvider, HTTPProvider string
-	PollIntervalMs                int
-	Status                        struct {
-		VPNMetadata               map[string]vpnStatus
-		WorkerVersion             string
-		Active                    bool
-		BrowserProfile            struct{ ID, Locale, Timezone string }
-		LastSuccessfulCrawl       *struct{ ElapsedMs, WaitingMs, HeadersMs, UpstreamStatus int }
-		Ready                     bool
-		BrowserVersion            string
-		Queued, Completed, Failed int
-		CoolingSites              *int
-		Maintenance               struct{ Phase string }
-		Sites                     map[string]struct{ RetryAt int64 }
+	HTTPEnabled     bool   `json:"httpEnabled"`
+	DebugEnabled    bool   `json:"debugEnabled"`
+	BrowserProvider string `json:"browserProvider"`
+	HTTPProvider    string `json:"httpProvider"`
+	PollIntervalMs  int    `json:"pollIntervalMs"`
+	Status          struct {
+		workerStatus
+		Sites map[string]struct{ RetryAt int64 }
 	}
 	Observations *struct {
 		Active, Latest         *observation
@@ -63,11 +114,7 @@ func (d deployment) snapshotBudget(p project, observe bool) time.Duration {
 	if !observe {
 		return base
 	}
-	path, err := d.configMount(p)
-	if err != nil {
-		return base
-	}
-	data, err := readMountedConfig(path)
+	data, err := d.serviceConfig(p)
 	if err != nil {
 		return base
 	}
@@ -85,16 +132,12 @@ func (d deployment) snapshot(ctx context.Context, p project, observe bool) (snap
 	if observe {
 		args = append(args, "--observe")
 	}
-	cmd, err := d.composeCmd(d.path("compose.yaml"), args...)
+	ctx, cancel := context.WithTimeout(ctx, d.snapshotBudget(p, observe))
+	defer cancel()
+	query, err := d.composeCmd(ctx, "", args...)
 	if err != nil {
 		return data, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, d.snapshotBudget(p, observe))
-	defer cancel()
-	query := exec.CommandContext(ctx, cmd.Path, cmd.Args[1:]...)
-	query.Env = cmd.Env
-	// A Compose plugin may retain the output pipes if the parent is killed.
-	query.WaitDelay = time.Second
 	out, err := query.Output()
 	if err != nil {
 		return data, dockerError("Worker status unavailable.")
@@ -103,30 +146,6 @@ func (d deployment) snapshot(ctx context.Context, p project, observe bool) (snap
 		return data, invalid("Invalid worker status.")
 	}
 	return data, nil
-}
-
-func (d deployment) status() error {
-	if err := d.compose("ps", "-a"); err != nil {
-		return err
-	}
-	id, err := d.output("ps", "--status", "running", "-q", "worker")
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(id) == "" {
-		fmt.Println("Worker stopped. Use chromler check http to verify a running HTTP VPN.")
-		return nil
-	}
-	data, err := d.snapshot(context.Background(), project{}, false)
-	if err != nil {
-		return err
-	}
-	for _, line := range data.overview(palette(false), 80) {
-		if _, err = fmt.Println(line); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func text(value string) string {
@@ -182,6 +201,15 @@ func (data snapshot) overview(p theme, width int) []string {
 		detail += "   ·   Worker " + text(status.WorkerVersion)
 	}
 	rows = append(rows, fit(p.badge(state), detail, width)...)
+	if status.ReadinessError != "" {
+		rows = append(rows, p.warning.Render(text(status.ReadinessError)))
+	}
+	if m := status.Maintenance; m.Staged != nil || m.LastError != "" {
+		rows = append(rows, p.warning.Render(m.summary()))
+	}
+	if r := status.Recovery; r.Phase != "" && r.Phase != "idle" || r.LastError != "" {
+		rows = append(rows, p.warning.Render("VPN recovery "+text(r.Phase)+" · "+text(r.LastError)))
+	}
 	if profile := status.BrowserProfile; profile.ID != "" {
 		rows = append(rows, p.muted.Render(text(profile.ID)+"   ·   "+text(profile.Locale)+"   ·   "+text(profile.Timezone)))
 	}
@@ -261,6 +289,71 @@ func fit(left, right string, width int) []string {
 	return []string{left + strings.Repeat(" ", gap) + right}
 }
 
+func stamp(ms int64) string {
+	return time.UnixMilli(ms).UTC().Format("2006-01-02 15:04:05 UTC")
+}
+
+func (data snapshot) vpnRows(p theme, width int) []string {
+	var rows []string
+	for _, role := range []string{"browser", "http"} {
+		label, provider, enabled := "Browser VPN", data.BrowserProvider, true
+		if role == "http" {
+			label, provider, enabled = "HTTP VPN", data.HTTPProvider, data.HTTPEnabled
+		}
+		v := data.Status.VPNMetadata[role]
+		rows = append(rows, p.rule(label, width), p.badge(v.label(role, enabled)))
+		if !enabled {
+			continue
+		}
+		rows = append(rows, strings.Join([]string{text(provider), text(v.Country), text(v.ExitIP)}, " · "))
+		if v.VerifiedAt > 0 {
+			rows = append(rows, "Last verified    "+stamp(v.VerifiedAt))
+		}
+		if v.FailureReason != nil {
+			rows = append(rows, p.warning.Render(text(*v.FailureReason)))
+		}
+		if v.NextRetryAt > 0 {
+			rows = append(rows, "Next retry       "+stamp(v.NextRetryAt))
+		}
+		rows = append(rows, "")
+	}
+	r := data.Status.Recovery
+	if r.Phase != "" {
+		rows = append(rows, p.rule("Browser recovery", width), "Phase    "+text(r.Phase)+" · Tunnel "+text(r.TunnelPhase))
+		if r.LastError != "" {
+			rows = append(rows, p.warning.Render(text(r.LastError)))
+		}
+		if r.RetryAt > 0 {
+			rows = append(rows, "Next retry       "+stamp(r.RetryAt))
+		}
+	}
+	return rows
+}
+
+func (data snapshot) browserRows(p theme, width int) []string {
+	m := data.Status.Maintenance
+	rows := []string{p.rule("Browser", width), "Running     " + text(data.Status.BrowserVersion), "Maintenance " + text(m.Phase)}
+	if m.Previous != nil {
+		rows = append(rows, "Previous    "+text(m.Previous.Version))
+	}
+	if m.Staged != nil {
+		rows = append(rows, "Staged      "+text(m.Staged.Version))
+	}
+	if m.LastWindow != "" {
+		rows = append(rows, "Last window "+text(m.LastWindow))
+	}
+	if u := m.LastUpdate; u != nil {
+		rows = append(rows, "", p.rule("Last operation", width), text(u.Operation)+" · "+text(u.Version)+" · "+stamp(u.FinishedAt))
+		if u.Reason != "" {
+			rows = append(rows, text(u.Reason))
+		}
+	}
+	if m.LastError != "" {
+		rows = append(rows, p.warning.Render(text(m.LastError)), updateAdvice(m.LastError))
+	}
+	return rows
+}
+
 func (data snapshot) observations(p theme, width int) []string {
 	if !data.DebugEnabled {
 		return []string{p.warning.Render("Diagnostics disabled"), "Set debug.enabled to true and run", "chromler apply debug."}
@@ -295,23 +388,39 @@ var (
 	scroll     = key.NewBinding(key.WithKeys("up", "down"), key.WithHelp("↑↓", "Scroll"))
 )
 
+type tab int
+
+const (
+	overviewTab tab = iota
+	diagnosticsTab
+	resourcesTab
+	browserTab
+	vpnTab
+	tabCount
+)
+
 type dashboardModel struct {
-	deployment                      deployment
-	project                         project
-	ctx                             context.Context
-	page                            viewport.Model
-	shortcuts                       help.Model
-	styles                          theme
-	data                            snapshot
-	width, height                   int
-	debug, available, loading, seen bool
-	generation                      int
+	poll                     sync.Mutex
+	api                      *client.Client
+	deployment               deployment
+	project                  project
+	ctx                      context.Context
+	page                     viewport.Model
+	shortcuts                help.Model
+	styles                   theme
+	data                     snapshot
+	width, height            int
+	tab                      tab
+	resources                inventory
+	available, loading, seen bool
+	generation               int
 }
 
 type statusMessage struct {
-	data  snapshot
-	debug bool
-	err   error
+	data      snapshot
+	tab       tab
+	resources inventory
+	err       error
 }
 
 type pollMessage int
@@ -332,10 +441,21 @@ func (m *dashboardModel) read() tea.Cmd {
 	}
 	m.loading = true
 	m.generation++
-	d, p, ctx, debug := m.deployment, m.project, m.ctx, m.debug
+	d, api, p, ctx, active := m.deployment, m.api, m.project, m.ctx, m.tab
+	previous := m.resources
 	return func() tea.Msg {
-		data, err := d.snapshot(ctx, p, debug)
-		return statusMessage{data, debug, err}
+		m.poll.Lock()
+		defer m.poll.Unlock()
+		if ctx.Err() != nil {
+			return nil
+		}
+		result := statusMessage{tab: active}
+		if active == resourcesTab {
+			result.resources, result.err = d.resources(ctx, api, p, previous)
+		} else {
+			result.data, result.err = d.snapshot(ctx, p, active == diagnosticsTab)
+		}
+		return result
 	}
 }
 
@@ -345,24 +465,24 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = event.Width, event.Height
 		m.layout()
 	case tea.KeyPressMsg:
-		previous := m.debug
+		previous := m.tab
 		switch {
 		case key.Matches(event, quit):
 			return m, tea.Quit
 		case key.Matches(event, refresh):
 			return m, m.read()
+		case event.String() == "shift+tab":
+			m.tab = (m.tab + tabCount - 1) % tabCount
 		case key.Matches(event, switchView):
-			m.debug = !m.debug
-		case event.String() == "1":
-			m.debug = false
-		case event.String() == "2":
-			m.debug = true
+			m.tab = (m.tab + 1) % tabCount
+		case len(event.String()) == 1 && event.String() >= "1" && event.String() <= "5":
+			m.tab = tab(event.String()[0] - '1')
 		default:
 			var cmd tea.Cmd
 			m.page, cmd = m.page.Update(msg)
 			return m, cmd
 		}
-		if previous != m.debug {
+		if previous != m.tab {
 			m.seen = false
 			m.page.GotoTop()
 			m.layout()
@@ -374,10 +494,11 @@ func (m *dashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case statusMessage:
 		m.loading = false
-		if m.debug != event.debug {
+		if m.tab != event.tab {
 			return m, m.read()
 		}
 		m.data, m.available, m.seen = event.data, event.err == nil, true
+		m.resources = event.resources
 		m.layout()
 		interval := m.data.PollIntervalMs
 		if interval == 0 {
@@ -399,22 +520,22 @@ func (m *dashboardModel) dimensions() (int, string) {
 
 func (m *dashboardModel) header(width int) []string {
 	p := m.styles
-	active, inactive := p.selected, p.muted
-	a, b := "1 Overview", "2 Diagnostics"
-	if width < 28 {
-		a, b = "1 View", "2 Debug"
+	names := []string{"1 Overview", "2 Diagnostics", "3 Resources", "4 Browser", "5 VPN"}
+	for i, label := range names {
+		if tab(i) == m.tab {
+			names[i] = p.selected.Render("› " + label)
+		} else {
+			names[i] = p.muted.Render(label)
+		}
 	}
-	if m.debug {
-		active, inactive = inactive, active
-		b = "› " + b
-	} else {
-		a = "› " + a
+	tabs := strings.Join(names, "  ")
+	if lipgloss.Width(tabs) > width {
+		tabs = names[m.tab]
 	}
-	tabs := active.Render(a) + "   " + inactive.Render(b)
 	if m.height < 6 {
 		return []string{tabs}
 	}
-	if width >= 56 {
+	if lipgloss.Width(p.title(width))+lipgloss.Width(tabs)+2 <= width {
 		return fit(p.title(width), tabs, width)
 	}
 	return []string{p.title(width), tabs}
@@ -432,10 +553,18 @@ func (m *dashboardModel) layout() {
 	}
 	switch {
 	case !m.seen:
-		rows = append(rows, p.muted.Render("Connecting to worker…"))
+		rows = append(rows, p.muted.Render("Loading…"))
+	case !m.available && m.tab == resourcesTab:
+		rows = append(rows, p.warning.Render("Docker statistics unavailable"), "Run chromler doctor.")
 	case !m.available:
 		rows = append(rows, p.warning.Render("Worker unavailable"), "Run chromler start or inspect", "chromler logs worker.")
-	case m.debug:
+	case m.tab == resourcesTab:
+		rows = append(rows, m.resources.rows(p, width, true)...)
+	case m.tab == browserTab:
+		rows = append(rows, m.data.browserRows(p, width)...)
+	case m.tab == vpnTab:
+		rows = append(rows, m.data.vpnRows(p, width)...)
+	case m.tab == diagnosticsTab:
 		rows = append(rows, m.data.observations(p, width)...)
 	default:
 		rows = append(rows, m.data.overview(p, width)...)
@@ -463,14 +592,17 @@ func (m *dashboardModel) View() tea.View {
 	return view
 }
 
-func (d deployment) dashboard(p project) error {
+func (d deployment) dashboard(ctx context.Context, api *client.Client, p project) error {
 	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
 		return input("The dashboard needs a terminal. Run chromler status for a plain snapshot.")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx, cancel := context.WithCancel(ctx)
 	m := newDashboard(ctx, d, colorEnabled(os.Stdout))
-	m.project = p
-	_, err := tea.NewProgram(m).Run()
+	m.project, m.api = p, api
+	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	// Bubble Tea can return while a refresh still uses the shared client.
+	cancel()
+	m.poll.Lock()
+	m.poll.Unlock()
 	return err
 }

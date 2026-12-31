@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/pflag"
 	"github.com/wanted80/chromler"
@@ -32,7 +33,11 @@ Usage: chromler [--dir DIRECTORY] COMMAND [OPTIONS]
   crawl URL              Submit a request through the running worker
   restart [ROLE]         Reconnect the browser or http VPN
   swap-pools             Stop both tunnels and swap their country pools
-  status                 Print a cached snapshot
+  status [--json]        Show services and cached worker status
+  doctor [--json]        Diagnose the deployment without making changes
+  vpn status             Show cached tunnel and verification details
+  stats                  Show container resource usage
+  events                 Follow deployment container events
   dashboard              Open the terminal dashboard
   logs [SERVICE]         Follow worker, vpn or http-vpn logs
   browser ACTION         Run status, check --staged, download, update or rollback
@@ -62,6 +67,7 @@ type options struct {
 	yes, orphans, prune, all, force, outside, effective, envelope bool
 	staged                                                        bool
 	hours                                                         uint64
+	since                                                         string
 	request                                                       []byte
 }
 
@@ -157,8 +163,17 @@ flags:
 	case "restart", "check":
 		choices = []string{"browser", "http"}
 	case "logs":
-		choices = []string{"worker", "vpn", "http-vpn"}
-	case "start", "outdated", "uninstall", "pull", "validate", "dashboard", "status", "swap-pools":
+		choices = monitoredServices
+		f.StringVar(&o.since, "since", "", "Show logs since a duration ago, e.g. 30m")
+	case "events":
+		f.StringVar(&o.since, "since", "", "Include recent Docker events, e.g. 30m")
+	case "vpn", "status", "doctor", "stats":
+		if o.cmd == "vpn" {
+			choices = []string{"status"}
+			minArgs = 1
+		}
+		f.BoolVar(&o.envelope, "json", false, "Print a JSON snapshot")
+	case "start", "outdated", "uninstall", "pull", "validate", "dashboard", "swap-pools":
 	default:
 		return false, input("Unknown command. Run chromler --help.")
 	}
@@ -191,6 +206,10 @@ flags:
 		}
 	}
 	switch o.cmd {
+	case "events", "logs":
+		if n, err := time.ParseDuration(o.since); f.Changed("since") && (err != nil || n <= 0) {
+			return false, input("--since requires a positive duration such as 30m.")
+		}
 	case "browser":
 		if o.staged != (o.group == "check") {
 			return false, input("Use chromler browser check --staged")
@@ -288,13 +307,13 @@ func Run(args []string) error {
 		return d.configure(o)
 	case "prune-images":
 		return prune(o.all, o.hours, o.force)
+	case "doctor", "status", "stats", "events", "vpn", "dashboard":
+		return d.monitor(o)
 	}
 	if err := d.requireFiles(); err != nil {
 		return err
 	}
-	switch o.cmd {
-	case "logs", "dashboard", "status", "crawl", "outdated":
-	default:
+	if !slices.Contains([]string{"logs", "crawl", "outdated"}, o.cmd) {
 		lock, err := d.lock()
 		if err != nil {
 			return err
@@ -325,11 +344,7 @@ func Run(args []string) error {
 	}
 	switch o.cmd {
 	case "outdated":
-		return d.outdated()
-	case "dashboard":
-		return d.dashboard(p)
-	case "status":
-		return d.status()
+		return d.outdated(p)
 	case "crawl":
 		format := "raw"
 		if o.envelope {
@@ -337,6 +352,6 @@ func Run(args []string) error {
 		}
 		return d.pipe(o.request, "exec", "-T", "worker", runtimeCLI, "submit", format)
 	default:
-		return d.operate(o)
+		return d.operate(p, o)
 	}
 }

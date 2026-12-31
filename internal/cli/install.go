@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -283,7 +284,12 @@ func (d deployment) install(o installOptions, update bool) error {
 		if !exists(d.path("compose.yaml")) {
 			file = payload.path("compose.yaml")
 		}
-		source, err = d.serviceConfig(file)
+		var current project
+		current, err = d.project(file)
+		if err != nil {
+			return err
+		}
+		source, err = d.serviceConfig(current)
 	} else {
 		if err = payload.writeConfiguration(o.initialConfiguration(), secrets); err != nil {
 			return err
@@ -326,14 +332,11 @@ func (d deployment) install(o installOptions, update bool) error {
 	if err = settings.inspectTarget(image, source); err != nil {
 		return err
 	}
-	images, err := payload.output("config", "--images", "vpn")
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(images) == "" {
-		return dockerError("Cannot resolve VPN images from the Compose bundle.")
-	}
-	for _, dependency := range strings.Fields(images) {
+	images := []string{target.Services["vpn"].Image, target.Services["http-vpn"].Image}
+	for _, dependency := range slices.Compact(images) {
+		if dependency == "" {
+			return dockerError("Cannot resolve VPN images from the Compose bundle.")
+		}
 		if err = prepareImage(dependency, false); err != nil {
 			return err
 		}

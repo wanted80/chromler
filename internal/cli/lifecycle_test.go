@@ -24,6 +24,12 @@ if test -n "${REPLY_MATCH:-}"; then
   case "$*" in *"$REPLY_MATCH"*) printf '%s\n' "$REPLY"; exit 0 ;; esac
 fi
 case "$1" in
+  context)
+    test "$2" = inspect && test -S "$ENGINE_SOCKET"
+    echo "unix://$ENGINE_SOCKET" ;;
+  system)
+    test "$2" = dial-stdio
+    exit 1 ;;
   buildx)
     test "$2 $3 $4" = 'imagetools inspect ghcr.io/wanted80/chromler:latest'
     cat "$FIXTURE/release" ;;
@@ -45,35 +51,6 @@ case "$1" in
     esac ;;
   pull|build) echo "$*" >>"$FIXTURE/pulls" ;;
   rm) ;;
-  ps)
-    case "$*" in
-      *"--filter label=com.docker.compose.project.working_dir="*)
-        if test -f "$FIXTURE/old-name"; then echo old-name; fi ;;
-      *"--filter label=com.docker.compose.project=fixture"*)
-        if test -f "$FIXTURE/other-directory"; then echo /another-directory;
-        elif test -f "$FIXTURE/legacy-container"; then cat "$FIXTURE/legacy-container"; fi ;;
-      *) exit 8 ;;
-    esac
-    ;;
-  volume)
-    case "$2" in
-      ls)
-        case "$*" in
-          *'label=io.chromler.owner.project=fixture'*)
-            if test -f "$FIXTURE/volume-owner"; then cat "$FIXTURE/volume-owner"; fi ;;
-          *'label=io.chromler.owner.directory='*)
-            if test -f "$FIXTURE/volume-owner" && test "$4" = "label=io.chromler.owner.directory=$(cat "$FIXTURE/volume-owner")"; then echo fixture; fi ;;
-          *'label=com.docker.compose.project=fixture'*)
-            if test -f "$FIXTURE/legacy-volumes"; then echo fixture_chromler-state; fi ;;
-          *) exit 8 ;;
-        esac ;;
-      create)
-        if test ! -f "$FIXTURE/volume-owner"; then
-          printf '%s\n' "${6#io.chromler.owner.directory=}" > "$FIXTURE/volume-owner"
-        fi
-        echo chromler-owner-fixture ;;
-      *) exit 8 ;;
-    esac ;;
   create) printf '%064d\n' 1 ;;
   run)
     case "$*" in
@@ -97,13 +74,12 @@ case "$1" in
     test "${CHROMLER_IMAGE:-}" = "${EXPECTED_IMAGE_OVERRIDE:-}" || exit 7
     echo "$*" >>"$FIXTURE/compose-log"
     case "$*" in
-      *'config --images vpn') echo fixture-vpn ;;
       *'config --format json')
         image=$(sed -n 's/^CHROMLER_IMAGE=//p' "$5")
         image=${CHROMLER_IMAGE:-$image}
         worker='"/usr/local/bin/chromler","worker"'
         if grep -q 'previous runtime' "$7"; then worker='"/app/previous-worker"'; fi
-        printf '{"name":"fixture","services":{"vpn":{},"http-vpn":{},'
+        printf '{"name":"fixture","services":{"vpn":{"image":"fixture-vpn"},"http-vpn":{"image":"%s"},' "${HTTP_VPN_IMAGE-fixture-vpn}"
         for service in vpn-config browser-vpn-config http-vpn-config vpn-release; do
           if test -f "$FIXTURE/broken" && test "$service" = vpn-release; then continue; fi
           printf '"%s":{"image":"%s","entrypoint":["/usr/local/bin/chromler","vpn-setup"]},' "$service" "$image"
@@ -177,6 +153,7 @@ func newFixture(t *testing.T) fixture {
 	f.write("bundle/.env.example", "CHROMLER_IMAGE="+release+":1.1.1 # template\nCOMPOSE_PROJECT_NAME=fixture\nHTTP_WIREGUARD_CONFIG=\n")
 	sample := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	f.write("provider.conf", "[Interface]\nPrivateKey = "+sample+"\nAddress = 10.1.1.1/32\n[Peer]\nPresharedKey = "+sample+"\n")
+	f.engine()
 	return f
 }
 

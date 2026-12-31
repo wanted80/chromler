@@ -37,16 +37,12 @@ type services struct {
 	wait          int
 }
 
-func (d deployment) serviceConfig(file string) ([]byte, error) {
-	path, err := d.configPath(file)
+func (d deployment) serviceConfig(p project) ([]byte, error) {
+	path, err := d.configMount(p)
 	if err != nil {
 		return nil, err
 	}
-	return readMountedConfig(path)
-}
-
-func readMountedConfig(path string) ([]byte, error) {
-	path, err := filepath.EvalSymlinks(path)
+	path, err = filepath.EvalSymlinks(path)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +308,7 @@ func prune(all bool, hours uint64, force bool) error {
 	return run(docker(args...))
 }
 
-func (d deployment) operate(o options) error {
+func (d deployment) operate(p project, o options) error {
 	switch o.cmd {
 	case "pull":
 		return d.compose("pull", "vpn-config", "vpn", "worker", "http-vpn-config", "http-vpn")
@@ -331,11 +327,15 @@ func (d deployment) operate(o options) error {
 		}
 		return nil
 	case "logs":
-		names := []string{"worker", "vpn", "http-vpn"}
+		names := monitoredServices
 		if o.group != "" {
 			names = []string{o.group}
 		}
-		return d.compose(append([]string{"logs", "--follow", "--tail", "100"}, names...)...)
+		args := []string{"logs", "--follow", "--tail", "100"}
+		if o.since != "" {
+			args = []string{"logs", "--follow", "--since", o.since}
+		}
+		return d.compose(append(args, names...)...)
 	case "browser":
 		args := []string{o.group}
 		if o.staged {
@@ -348,7 +348,7 @@ func (d deployment) operate(o options) error {
 		}
 		return d.operator(args...)
 	}
-	source, err := d.serviceConfig("")
+	source, err := d.serviceConfig(p)
 	if err != nil {
 		return err
 	}

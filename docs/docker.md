@@ -74,8 +74,11 @@ docker compose -f compose.yaml -f compose.dev.yaml run --rm chromler --browser-v
 Worker and CLI share the browser VPN namespace and use Gluetun DNS at 127.0.0.1.
 The installer packages the same [resolver file](../resolv.conf) used by the source deployment.
 IPv6 is disabled, kill switches remain enabled and no direct fallback exists.
-The HTTP proxy resolves destinations inside its separate VPN. The terminal dashboard uses Docker
-Compose to read cached status and optional diagnostic snapshots from the running worker.
+The HTTP proxy resolves destinations inside its separate VPN.
+
+Keep the Docker socket on the host. The host CLI uses the selected Docker context to
+check deployment ownership, service health, statistics and events. Compose manages the
+services and runs commands inside the worker. See [deployment checks](cli.md#check-a-deployment).
 
 Read [configuration application](configuration.md) before replacing a VPN container.
 Browser VPN replacement requires stopping worker, establishing VPN health and recreating worker in the

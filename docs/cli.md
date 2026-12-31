@@ -5,10 +5,10 @@ The worker verifies the browser VPN and enforces the request deadline, origin li
 
 ## Host commands
 
-Run `chromler --help` for the command list or `chromler COMMAND --help` for that command's options.
-The host launcher uses your Docker context and the deployment's Compose project. Use
-`chromler --dir DIRECTORY status` to select a deployment explicitly. Supply `--dir` once,
-either before or after the command. The CLI rejects repeated deployment selectors.
+Run `chromler --help` for commands or `chromler COMMAND --help` for options.
+Use `docker context show` to check the selected Docker context. Use
+`chromler --dir DIRECTORY status` to select the deployment on that daemon.
+Supply `--dir` once, before or after the command.
 
 The host CLI reads `--timeout-ms` and `prune-images --older-than` as decimal integers.
 For example, `--older-than=010` means ten hours. Image pruning applies across all
@@ -24,10 +24,50 @@ chromler crawl https://catalog.example/page --allow-origin https://catalog.examp
 Add `--json` to include content and metadata in a JSON envelope. Use `--response-type json`
 when the upstream document itself is JSON. A JSON document cannot have an expected CSS selector.
 
+### Check a deployment
+
+Start with `chromler doctor`. It checks deployment ownership, configuration, service health,
+worker readiness, writable mounts and the worker's connection to the browser VPN.
+It also reports a failed browser update while the previous version is still running.
+
+These commands use Docker and cached worker data. They leave the deployment unchanged
+and make no external checks. Use `chromler validate` to validate credentials offline
+or `chromler check browser` to verify the current browser VPN exit.
+
+| Command | What it shows |
+| --- | --- |
+| `chromler doctor --json` | Checks, recommendations and an overall `result` of `ok`, `warning` or `error` |
+| `chromler status --json` | Service state and cached worker status, including browser maintenance and VPN recovery |
+| `chromler browser status` | Active and staged versions, last update and next automatic window |
+| `chromler vpn status` | Applied VPN providers, exit details, verification times and pending retries |
+| `chromler stats` | A CPU, memory, process and network snapshot for running services |
+| `chromler events --since 30m` | Recent Docker lifecycle, health and out-of-memory events, followed by new events |
+| `chromler logs worker --since 30m` | Recent worker logs followed by new lines |
+
+`doctor` exits with 0 for a healthy deployment or warnings and 1 for a detected problem.
+Command failures keep the usual exit codes of 2 for input, 3 for configuration, 4 for I/O
+and 5 for Docker. When monitoring for update failures, inspect `result` as well as the exit code.
+
+`stats` and `vpn status` also accept `--json`. A stopped worker appears as `worker: null`
+in status output. A standalone HTTP proxy can still report Docker health while independent
+verification requires `chromler check http`. Status and doctor JSON can include VPN exit IPs.
+
+Docker statistics use bytes in JSON and MiB in the terminal. `chromler stats` and the first
+dashboard reading measure CPU over two samples about a second apart. Subsequent dashboard
+readings show average CPU since the previous refresh. CPU can exceed 100% on multiple cores.
+The worker shares the browser VPN's network, so avoid adding their network counters together.
+Docker events are limited to the daemon's retained history. Omit `--since` to follow new
+events only. Press Ctrl+C to stop following.
+
+To [test a downloaded browser](deployment.md#browser-updates-and-rollback) before activation,
+run `chromler browser check --staged` on an idle worker. This launches a temporary browser
+and checks it against a local page. The current browser stays open.
+
 ### Dashboard
 
-`chromler dashboard` refreshes the worker's cached status. Press `1` for the overview,
-`2` for diagnostics or `Tab` to switch. Press `R` to refresh and `Q` to quit.
+`chromler dashboard` refreshes the selected view. Press `1` for the overview,
+`2` for diagnostics, `3` for live Docker resources, `4` for browser updates or `5` for
+VPN details. Use `Tab` or `Shift+Tab` to switch, `R` to refresh and `Q` to quit.
 Arrow keys scroll smaller terminals. Set `NO_COLOR=1` for plain text or use
 `chromler status` for a single snapshot suitable for a pipe.
 
@@ -35,7 +75,8 @@ In this example, Chromler has independently verified the browser VPN exit.
 Gluetun reports a healthy HTTP VPN. Run `chromler check http` to verify its exit.
 
 ```text
-   CHROMLER   v1.4.1                              › 1 Overview   2 Diagnostics
+   CHROMLER   v1.4.1
+  › 1 Overview  2 Diagnostics  3 Resources  4 Browser  5 VPN
 
   WORKER  ────────────────────────────────────────────────────────────────────
   ● Ready                             Chromium 152.0.7999.0   ·   Worker 1.4.1

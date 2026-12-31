@@ -88,6 +88,7 @@ chromler apply chromler
 
 ```sh
 chromler start
+chromler doctor
 chromler status
 chromler dashboard
 chromler logs
@@ -97,7 +98,9 @@ chromler stop
 
 `status` displays a snapshot of VPN health, applied providers,
 countries, exit IPs, worker readiness, browser version, queue counts, recovery and site cooldowns.
-`dashboard` opens the live terminal view. Press **1** for overview, **2** for diagnostics, **R** to refresh, or **Q** to quit.
+`doctor` [checks the deployment](cli.md#check-a-deployment) and suggests how to address failures.
+`dashboard` opens the live terminal view. Press **1** for overview, **2** for diagnostics,
+**3** for resources, **4** for browser updates, **5** for VPNs, **R** to refresh or **Q** to quit.
 Set `NO_COLOR` to disable color.
 Both views read the worker's cached status without initiating external checks. They report a stopped
 worker explicitly. `logs vpn` and `logs http-vpn` show the respective logs.
@@ -187,8 +190,8 @@ chromler status
 starts the configured services, waits for VPN health and verifies each active exit.
 `check browser` and `check http` verify VPN health and exit. When the worker is stopped,
 `check http` runs a one-shot verifier inside the existing HTTP VPN namespace. Both paths use the
-same persisted metadata lookup cooldowns and service wait limit. `status` lists
-containers; use `GET http://127.0.0.1:3000/status` for chromler readiness and recovery details.
+same persisted metadata lookup cooldowns and service wait limit. Use `chromler status --json`
+to inspect service health, worker readiness and recovery details.
 A failed command stops the sequence; resolve its reported error before continuing.
 
 Send approved crawl requests to `http://127.0.0.1:3000/crawl`, with `Content-Type: application/json`:

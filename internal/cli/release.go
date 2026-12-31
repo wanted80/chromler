@@ -219,11 +219,7 @@ func (d deployment) available(image string, useBundle bool) (*upgrade, error) {
 	return &upgrade{component, pinned, current, target}, nil
 }
 
-func (d deployment) outdated() error {
-	p, err := d.project("")
-	if err != nil {
-		return err
-	}
+func (d deployment) outdated(p project) error {
 	image, err := p.image()
 	if err != nil {
 		return err

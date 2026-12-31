@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
@@ -191,7 +193,7 @@ func capture(c *exec.Cmd) (string, error) {
 	return string(out), nil
 }
 
-func (d deployment) composeCmd(file string, args ...string) (*exec.Cmd, error) {
+func (d deployment) composeCmd(ctx context.Context, file string, args ...string) (*exec.Cmd, error) {
 	managed, err := d.managed()
 	if err != nil {
 		return nil, err
@@ -200,8 +202,13 @@ func (d deployment) composeCmd(file string, args ...string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
+	if file == "" {
+		file = d.path("compose.yaml")
+	}
 	flags := []string{"compose", "--project-directory", d.dir, "--env-file", d.path(".env"), "-f", file, "--profile", "http"}
-	c := docker(append(flags, args...)...)
+	c := exec.CommandContext(ctx, "docker", append(flags, args...)...)
+	// A Compose plugin may retain the output pipes if the parent is killed.
+	c.WaitDelay = time.Second
 	c.Env = []string{"CHROMLER_DEPLOYMENT_DIR=" + dir}
 	for _, v := range os.Environ() {
 		key, _, _ := strings.Cut(v, "=")
@@ -215,7 +222,7 @@ func (d deployment) composeCmd(file string, args ...string) (*exec.Cmd, error) {
 
 func (d deployment) compose(args ...string) error { return d.pipe(nil, args...) }
 func (d deployment) pipe(body []byte, args ...string) error {
-	c, err := d.composeCmd(d.path("compose.yaml"), args...)
+	c, err := d.composeCmd(context.Background(), "", args...)
 	if err != nil {
 		return err
 	}
@@ -226,11 +233,19 @@ func (d deployment) pipe(body []byte, args ...string) error {
 }
 
 func (d deployment) output(args ...string) (string, error) {
-	c, err := d.composeCmd(d.path("compose.yaml"), args...)
+	return d.composeOutput(context.Background(), "", args...)
+}
+
+func (d deployment) composeOutput(ctx context.Context, file string, args ...string) (string, error) {
+	c, err := d.composeCmd(ctx, file, args...)
 	if err != nil {
 		return "", err
 	}
-	return capture(c)
+	out, err := capture(c)
+	if ctx.Err() == context.DeadlineExceeded {
+		return "", dockerError("%s timed out.", action(c))
+	}
+	return out, err
 }
 
 type project struct {
@@ -243,18 +258,17 @@ type project struct {
 }
 
 func (d deployment) project(file string) (project, error) {
+	return d.projectContext(context.Background(), file)
+}
+
+func (d deployment) projectContext(ctx context.Context, file string) (project, error) {
 	var p project
 	if file == "" {
 		if err := d.requireFiles(); err != nil {
 			return p, err
 		}
-		file = d.path("compose.yaml")
 	}
-	c, err := d.composeCmd(file, "--profile", "*", "config", "--format", "json")
-	if err != nil {
-		return p, err
-	}
-	data, err := capture(c)
+	data, err := d.composeOutput(ctx, file, "--profile", "*", "config", "--format", "json")
 	if err != nil {
 		return p, err
 	}
@@ -270,14 +284,6 @@ func (p project) image() (string, error) {
 		return "", invalid("The vpn-config service has no valid image.")
 	}
 	return image, nil
-}
-
-func (d deployment) configPath(file string) (string, error) {
-	p, err := d.project(file)
-	if err != nil {
-		return "", err
-	}
-	return d.configMount(p)
 }
 
 func (d deployment) configMount(p project) (string, error) {
@@ -304,83 +310,10 @@ const (
 	composeDirectory = composeProject + ".working_dir"
 )
 
-func labels(volume bool, key, value, label string) (string, error) {
-	args := []string{"ps", "--all"}
-	if volume {
-		args = []string{"volume", "ls"}
-	}
-	return capture(docker(append(args, "--filter", "label="+key+"="+value, "--format", fmt.Sprintf("{{.Label %q}}", label))...))
-}
-
-func matchesAll(output, expected string) bool {
-	for line := range strings.Lines(output) {
-		if strings.TrimSuffix(line, "\n") != expected {
-			return false
-		}
-	}
-	return true
-}
-
-// Check both directions. The label reservation survives Compose down and
-// protects cooldown volumes even when the containers have been removed.
 func (d deployment) owner(mode ownership) error {
 	p, err := d.project("")
 	if err != nil {
 		return err
 	}
 	return d.ownProject(p, mode)
-}
-
-func (d deployment) ownProject(p project, mode ownership) error {
-	dir, err := filepath.EvalSymlinks(d.dir)
-	if err != nil {
-		return err
-	}
-	hasContainers := false
-	for _, volume := range []bool{false, true} {
-		nameKey, dirKey := composeProject, composeDirectory
-		if volume {
-			nameKey, dirKey = ownerProject, ownerDirectory
-		}
-		dirs, err := labels(volume, nameKey, p.Name, dirKey)
-		if err != nil {
-			return err
-		}
-		names, err := labels(volume, dirKey, dir, nameKey)
-		if err != nil {
-			return err
-		}
-		if !matchesAll(dirs, dir) || !matchesAll(names, p.Name) {
-			return invalid("Docker state belongs to a different project or deployment directory. Check COMPOSE_PROJECT_NAME in the deployment .env.")
-		}
-		if volume {
-			if dirs != "" || mode == checkOwner {
-				return nil
-			}
-		} else {
-			hasContainers = dirs != "" || names != ""
-		}
-	}
-	volumes, err := capture(docker("volume", "ls", "--quiet", "--filter", "label="+composeProject+"="+p.Name))
-	if err != nil {
-		return err
-	}
-	if volumes != "" && !hasContainers {
-		return invalid("Retained Compose volumes have no recorded owner. Verify their project and original directory before managing this deployment.")
-	}
-	if volumes == "" && mode == preserve {
-		return nil
-	}
-	_, err = capture(docker("volume", "create", "--label", ownerProject+"="+p.Name, "--label", ownerDirectory+"="+dir, "chromler-owner-"+p.Name))
-	if err != nil {
-		return err
-	}
-	owners, err := labels(true, ownerProject, p.Name, ownerDirectory)
-	if err != nil {
-		return err
-	}
-	if owners == "" || !matchesAll(owners, dir) {
-		return invalid("Could not reserve Docker state for this deployment directory.")
-	}
-	return nil
 }

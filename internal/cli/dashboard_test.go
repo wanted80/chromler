@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -54,10 +55,10 @@ func TestDashboard(t *testing.T) {
 		}
 		m.Update(tea.WindowSizeMsg{Width: 80, Height: 18})
 		_, cmd := m.Update(tea.KeyPressMsg{Code: '2', Text: "2"})
-		if !m.debug || cmd == nil {
+		if m.tab != diagnosticsTab || cmd == nil {
 			t.Fatal("did not request diagnostics")
 		}
-		m.Update(statusMessage{data: data, debug: true})
+		m.Update(statusMessage{data: data, tab: diagnosticsTab})
 		if !strings.Contains(m.View().Content, "catalog.example") {
 			t.Fatal("missing diagnostic outcome")
 		}
@@ -65,7 +66,7 @@ func TestDashboard(t *testing.T) {
 			t.Log("\n" + m.View().Content)
 		}
 		m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
-		if m.debug {
+		if m.tab != overviewTab {
 			t.Fatal("did not return to overview")
 		}
 		_, cmd = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
@@ -152,7 +153,7 @@ func TestStatusAndRefresh(t *testing.T) {
 		t.Fatal("dashboard did not request a snapshot")
 	}
 	_, queued := m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if queued != nil || !m.debug {
+	if queued != nil || m.tab != diagnosticsTab {
 		t.Fatal("parallel refresh started")
 	}
 	_, next := m.Update(load())
@@ -181,6 +182,17 @@ func TestStatusAndRefresh(t *testing.T) {
 	f.fail("status")
 	if _, err := streams(t, "", func() error { return f.command("dashboard") }); ExitCode(err) != 2 {
 		t.Fatal("dashboard started without a terminal")
+	}
+}
+
+func TestDashboardQuitBeforeRefresh(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	m := newDashboard(ctx, deployment{}, false)
+	m.tab = resourcesTab
+	read := m.Init()
+	cancel()
+	if read() != nil {
+		t.Fatal("late refresh used the closed dashboard")
 	}
 }
 

@@ -122,7 +122,7 @@ func TestChangingLauncherDuringDockerOperations(t *testing.T) {
 		name, match string
 		args        []string
 	}{
-		{"update", "config --images vpn", []string{"update", "fixture"}},
+		{"update", "image inspect fixture-vpn", []string{"update", "fixture"}},
 		{"uninstall", "down --remove-orphans", []string{"uninstall"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -141,12 +141,12 @@ func TestChangingLauncherDuringDockerOperations(t *testing.T) {
 
 func TestChangedInstallPaths(t *testing.T) {
 	for _, row := range []struct{ name, command, script string }{
-		{"source replaced", "volume ls --filter label=io.chromler.owner.directory", `mv "$FIXTURE/deployment/.chromler-source" "$FIXTURE/source"
+		{"source replaced", "context inspect", `mv "$FIXTURE/deployment/.chromler-source" "$FIXTURE/source"
 mkdir "$FIXTURE/deployment/.chromler-source"`},
 		{"occupied staging directory", "cp ", `mkdir "$3/../deployment"`},
 		{"missing settings", "config --format json", `for stage in "$FIXTURE"/.chromler-install-*; do if test -d "$stage/deployment"; then mv "$FIXTURE/deployment/.env" "$FIXTURE/old-env"; fi; done`},
 		{"staging write error", "config --format json", `for stage in "$FIXTURE"/.chromler-install-*; do if test -d "$stage/deployment"; then mkdir "$stage/deployment/.env"; fi; done`},
-		{"launcher missing from bundle", "config --images vpn", `mv "$3/.chromler-executable" "$FIXTURE/lost-launcher"`},
+		{"launcher missing from bundle", "config --format json", `if test "$3" != "$FIXTURE/deployment"; then mv "$3/.chromler-executable" "$FIXTURE/lost-launcher"; fi`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newFixture(t)
@@ -177,14 +177,23 @@ func TestChangedDockerOwnership(t *testing.T) {
 	t.Run("new reservation unavailable", func(t *testing.T) {
 		f := newFixture(t)
 		f.install()
-		f.afterDocker("volume ls --filter label=io.chromler.owner.project", `if test -f "$FIXTURE/volume-owner"; then exit 6; fi`)
+		f.write("name-conflict", "")
 		f.fail("start")
 		f.absent(" stop ", " up ")
+	})
+	t.Run("concurrent reservation under another project", func(t *testing.T) {
+		f := newFixture(t)
+		f.install()
+		f.write("conflicting-owner", "")
+		if err := f.command("start"); ExitCode(err) != 3 {
+			t.Fatalf("missed conflict after creating reservation: %v", err)
+		}
+		f.absent(" stop ", " up ", " run ")
 	})
 	t.Run("different owner before activation", func(t *testing.T) {
 		f := newFixture(t)
 		f.install()
-		f.afterDocker("config --images vpn", `echo /other > "$FIXTURE/volume-owner"`)
+		f.afterDocker("image inspect fixture-vpn", `echo /other > "$FIXTURE/volume-owner"`)
 		err := f.command("update", "fixture")
 		if err == nil || !strings.Contains(err.Error(), "failed to verify Docker ownership") {
 			t.Fatalf("unreported activation failure: %v", err)
@@ -217,12 +226,12 @@ mkdir "$FIXTURE/deployment/compose.yaml"`)
 
 func TestInvalidReleaseInputs(t *testing.T) {
 	f := newFixture(t)
-	if err := f.outdated(); err == nil {
+	if err := f.command("outdated"); err == nil {
 		t.Fatal("queried missing release")
 	}
 	f.install()
 	f.afterDocker("config --format json", `echo changed > "$FIXTURE/deployment/.chromler-install"`)
-	if err := f.outdated(); ExitCode(err) != 3 {
+	if err := f.command("outdated"); ExitCode(err) != 3 {
 		t.Fatalf("ignored changed install marker: %v", err)
 	}
 	f.write("docker", fakeDocker)
