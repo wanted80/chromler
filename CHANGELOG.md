@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.1](https://github.com/wanted80/chromler/compare/v1.4.0...v1.4.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **worker:** preserve navigation timeouts and retry the original URL ([#22](https://github.com/wanted80/chromler/issues/22)) ([8469d86](https://github.com/wanted80/chromler/commit/8469d86f59f7acdd822f5c86ed33c30cb25817f1))
+
 ## [1.4.0](https://github.com/wanted80/chromler/compare/v1.3.0...v1.4.0) (2026-12-29)
 
 
