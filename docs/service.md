@@ -27,6 +27,9 @@ The worker replaces its browser when the verified exit IP changes, including wit
 country. It also replaces a browser that fails to create a context or page, or whose page close
 fails and leaves the page open. A replacement launch for a request counts toward its browser attempt
 limit, including a launch that times out before a page opens. Site cooldowns also apply to retries.
+Exit verification suspends ordinary queue accounting. The total crawl deadline
+continues to run. When verification fails, `/healthz` reports the VPN error and
+any retry delay until a successful check clears the failure.
 
 ### Timing a successful crawl
 
@@ -55,6 +58,24 @@ this summary in memory with no URL, Ray ID or response body.
 | `responseType`       | Optional. Set to `"json"` to capture the original JSON document. Combining it with `expectedSelector` returns HTTP 400 before navigation.                                                     |
 | `timeoutMs`          | Optional navigation timeout in milliseconds. Defaults to `chromler.navigationTimeoutMs` (45000). Accepts integers from 1000 to `chromler.maxRequestTimeoutMs` (60000 by default).             |
 
+The `url` and `expectedSelector` limits count UTF-16 code units, as in JavaScript.
+The 16 KiB limit applies separately to the encoded request body. Hostname case
+and an explicit HTTPS port 443 are normalized for origin checks, warm browser
+contexts and the vendor response's `targetUrl`. Existing path escapes such as `%2F`
+remain intact when the path also contains spaces or Unicode. Use canonical origins in
+`allowedOrigins`.
+
+For rendered pages, the network-idle interval starts when the worker begins
+waiting for quiet. A newly committed replacement document gets its own interval
+within the original deadline. If a replacement request returns 204 or 205 and
+Chromium keeps the current page, the worker checks that page.
+
+The worker checks `expectedSelector` against the final HTML. It supports `:is()`, `:where()`,
+relative selectors such as `main:has(> article b)` and `article:has(+ p, ~ aside)`,
+and a trailing `:first` on a selector branch. Text in `:contains("Item")` is literal
+and case-sensitive. Other Cheerio extensions may differ. Invalid or unmatched
+selectors return `CONTENT_MISMATCH`.
+
 `extraBlockStatuses` defaults to `[]`. Omission or an empty list adds no blocked statuses and never
 triggers rotation from a website response. Duplicate codes, null, nonintegers or invalid ranges return
 HTTP 400 `INVALID_REQUEST` before any target access. Selection is scoped to the request and its
@@ -70,8 +91,8 @@ embedded resource errors.
 }
 ```
 
-This request requests rotation on 406 when `chromler.vpnRotation.enabled` is true; with recovery
-disabled it returns `SITE_BLOCKED`. The worker needs the authenticated control mount from the initial
+This example requests rotation on 406 when `chromler.vpnRotation.enabled` is true.
+With recovery disabled it returns `SITE_BLOCKED`. The worker needs the authenticated control mount from the initial
 deployment. Existing clients can keep sending this field and allow enough HTTP time for the total
 crawl deadline. No hostname or HTTP status is hardcoded as a rotation trigger. Without this optional
 list, ordinary HTTP errors retain their existing classification and retry rules; 406 returns
@@ -87,12 +108,13 @@ Chromler removes the file after capture and supplies the verified bytes locally 
 A truncated transfer returns `CONTENT_MISMATCH` and preserves any server cooldown.
 
 The browser launch timeout applies only to startup. Later navigations use the configured
-navigation and protocol timeouts, including after a browser update or rollback. A Puppeteer
+navigation and protocol timeouts, including after a browser update or rollback. A CDP
 `Page.navigate` timeout is eligible for an ordinary retry within the original attempt limit
 and crawl deadline. It does not trigger VPN recovery. An observed HTTP denial takes precedence.
 
-HTTP 500, 502, 503, 504 and 522 are eligible for ordinary retries unless the response is a
-challenge or its status is in `extraBlockStatuses`. A 522 by itself does not change the VPN.
+HTTP 500, 502, 503, 504 and 522 are eligible for ordinary retries, including when the complete
+response has an empty body. Challenges and statuses in `extraBlockStatuses` follow the rules
+above. A 522 by itself does not change the VPN.
 The worker waits for the full server delay. If it exceeds `chromler.browser.maxRetryDelayMs`,
 no attempts remain, or the delay cannot fit the remaining job budget, the worker returns the
 upstream error and keeps the site cooldown for later requests.
@@ -101,22 +123,29 @@ A rejection stays associated with the exit verified for that attempt, even if a 
 check observes a different exit during cleanup. A later request
 can authorize response-triggered recovery only through a matching response on that request.
 Chromler saves a redirect's `Retry-After` before following it and retains the source cooldown
-if the destination falls outside the request's allowed origins. Successful HTML, JSON, image and
-embedded responses also set a cooldown when they include a positive `Retry-After`. The current
-response remains usable.
+if the destination falls outside the request's allowed origins. A positive `Retry-After` on
+a successful page, JSON document, image or embedded resource delays subsequent requests.
+The current response remains usable.
 
-Origins outside the navigation allowlist are rejected before contact. Normal embedded resources use
-the browser VPN and respect both site cooldowns and saved rejections for the current exit.
+Chromler rejects a redirect outside the navigation allowlist before contacting its destination.
+The error includes the source response's status, reason phrase and valid Ray ID when available.
+Embedded resources use the browser VPN and respect site cooldowns and saved rejections for the current exit.
 A failed script, API request, iframe or image does not discard an otherwise successful main
-document. Resource failures do not
-rotate the tunnel or retry that resource during the crawl.
+document. The worker does not retry the failed resource or rotate the tunnel for it.
 Rendered documents cannot open additional browser windows.
 
 ### Successful responses
 
+If a page starts another navigation during settling, the replacement document
+must finish within the original navigation budget. A background stream counts
+as settled once its response headers arrive. An HTML challenge served with an
+image content type still triggers the challenge cooldown, including when its
+body starts with a UTF-8 byte order mark.
+
 By default, a page returns rendered HTML with HTTP 200. A directly requested image
 returns its original bytes and image MIME type with `Content-Disposition: attachment`. This includes
-SVG and compressed images. Chromler captures SVG before executing its document. HTML, JSON and images
+SVG and compressed images. A partial image (HTTP 206 or a `Content-Range` header)
+returns HTTP 422 `CONTENT_MISMATCH`. Chromler captures SVG before executing its document. HTML, JSON and images
 are limited to 5 MiB after decompression. Responses carry `Cache-Control: no-store` and
 `X-Content-Type-Options: nosniff`. Raw responses also carry a sandbox CSP.
 
@@ -152,13 +181,15 @@ the URL fragment after redirects. Images add
 recovery and cooldown waits. Decode base64 image content to recover its bytes. Upstream cookies and
 arbitrary response headers are not forwarded to the local client.
 
+Use `Accept: application/vnd.chromler.crawl+json` to include `targetUrl`,
+`browserRuntimeInfo` and `browserFingerprintProfile` in the JSON response.
+
 ### Final errors
 
 Errors retain `{error: {code, message, retryAfterMs, upstreamStatus?}}` and add diagnostic fields when
 available, including `upstreamStatusText`, `phase`, `cfRay` and `originalError`. `message` includes the original HTTP
 status/reason phrase or browser/network exception message instead of a generic crawl failure.
-`originalError` contains `name`, `message`, an optional system `code` and up to two nested `cause`
-objects. Messages are bounded to 1024 characters with URLs, credential assignments and authentication
+`originalError` contains a bounded error name and message for browser failures. Messages are bounded to 1024 characters with URLs, credential assignments and authentication
 headers redacted. Stack traces, response bodies and raw header lists are excluded.
 When the main document supplies a valid Cloudflare Ray ID, `cfRay` identifies the request for
 the site operator. The worker accepts 16 hexadecimal digits with an optional three-letter
@@ -169,13 +200,16 @@ includes the `browser-readiness` phase and the most recent startup exception whe
 
 A failed request can include `error.failedAttempts`, with up to the 16 most recent failed runs in
 chronological order. Each entry reports `phase`, `elapsedMs`, and, when available, the attempt's
-own `upstreamStatus`, `retryAfterMs` and `cfRay`. Active diagnostics also include the Ray ID in the failed outcome.
+own `upstreamStatus`, `retryAfterMs` and `cfRay`. Cached status omits Ray IDs.
 Elapsed time starts at the attempt's VPN check and excludes queue and between-attempt waits. When
-the total deadline interrupts an active attempt, the 504 includes its phase, elapsed time, and any
-main-document status observed by that instant. Other failed attempts include browser cleanup time.
+the total deadline interrupts an active attempt, the 504 includes its phase, elapsed time,
+and any main-document status, reason phrase and valid Ray ID observed by that instant.
+The delay reflects the longest remaining wait across the original and pending redirect origins.
+Other failed attempts include browser cleanup time.
 The phases distinguish navigation through `DOMContentLoaded`, streaming a
 JSON or image response body, reading rendered HTML, DOM and network-idle waits, and final content validation.
-`expectedSelector` is checked against the captured HTML during validation.
+During an active debug session, the snapshot identifies the browser used for the
+attempt. A failed outcome retains its phase, duration and any validated Ray ID.
 
 The API HTTP status describes the outcome of the request. `upstreamStatus` and `upstreamStatusText` describe
 the main-document response actually received, including a successful HTTP 200 if later HTML extraction
@@ -232,7 +266,7 @@ then receive HTTP 503 `SITE_VPN_RECOVERY_EXHAUSTED` promptly without navigating 
 The stop defaults to 24 hours (`originFailureCooldownMs: 86400000`), survives restarts/configuration
 changes, and expires automatically. Other origins can continue. Longer upstream `Retry-After` remains
 mandatory, and is included in the returned delay. Connection-only recovery does not consume origin
-budgets. Callers can handle this code by ending that origin's daily batch; no new request field is needed.
+budgets. Wait for the returned delay to expire before submitting another request for that origin.
 
 ## HTTP proxy
 

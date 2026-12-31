@@ -1,7 +1,7 @@
 # Configuration reference
 
 For installation, applying edits and upgrades, follow the [production operator guide](deployment.md).
-The [generated JSONC example](../config.example.jsonc) and [JSON Schema](../config.schema.json) are the
+The [annotated JSONC example](../config.example.jsonc) and [JSON Schema](../config.schema.json) are the
 complete option reference, including defaults, ranges and interactions. Optional settings may be omitted;
 `version`, both explicit VPN providers and country lists and the `chromler` object are required.
 
@@ -9,10 +9,6 @@ JSONC permits comments and trailing commas. Unknown/duplicate keys and invalid v
 file, line and column information. Services read JSONC at startup. Recreate the affected service to
 apply edits. `.env` controls Docker image references, mounts, ports, health settings and project
 identity. Both source development and the installer use the same [bootstrap template](../.env.example).
-
-The TypeScript schema in [config-schema.ts](../src/config-schema.ts) generates both references. Inside
-the development container, run `pnpm config:reference` after schema changes and `pnpm config:check` to
-verify them. Do not edit generated artifacts by hand.
 
 ## Find and apply a setting
 
@@ -22,9 +18,15 @@ opens it. Add the keys you want to customize under their matching JSONC sections
 
 `chromler config list` explains each key. `chromler config describe KEY` returns its schema entry
 with the type, default and limits where defined. `chromler config show --effective` validates the
-saved file using the deployment's local image and prints the resolved settings as JSON, including
+saved file using the launcher's embedded schema and prints the resolved settings as JSON, including
 defaults and enabled features. It works with the services stopped. Use `chromler status` to check
 the running deployment.
+
+On managed deployments, `config set` and `config unset` also check the proposed file
+with the installed Go image's parser before saving. The check runs offline and requires
+that image to be available locally. For an older TypeScript deployment, complete the
+[first Go upgrade](deployment.md#first-upgrade-to-the-go-runtime) before using the Go
+launcher to edit its configuration.
 
 | What to customize                             | Configuration section                                    | Apply after validation    |
 | --------------------------------------------- | -------------------------------------------------------- | ------------------------- |
@@ -81,8 +83,16 @@ peer from its catalog. Source DNS settings and hooks are not executed; Gluetun o
 
 ## Automatic worker browser profiles
 
-`chromler.browser.os` selects `windows` (default), `macos` or `native`. Native reports the runtime's
-actual OS/GPU. The verified browser VPN country selects locale, languages, Accept-Language and timezone:
+`chromler.browser.os` selects `windows` (default), `macos` or `native`. The verified browser
+VPN country selects the locale, languages, Accept-Language and timezone. Chromler applies the
+profile through the Chrome DevTools Protocol. An embedded script keeps the selected platform
+consistent in workers and preserves navigator values when a frame is removed.
+
+When a page enables `WEBGL_debug_renderer_info`, the Windows and macOS profiles report the
+vendor and renderer from `browserFingerprintProfile.webgl` for WebGL 1 and 2. Native mode
+reports the runtime OS and Chromium's own WebGL values. The container's graphics driver
+still renders the pixels. Selecting a profile cannot enable an unavailable WebGL context.
+Use the [GPU preflight](docker.md#verify-the-gpu-offline) to check hardware acceleration.
 
 | Country        | Code | Locale | Timezone         |
 | -------------- | ---- | ------ | ---------------- |
@@ -108,6 +118,9 @@ validation. HTTP countries are independent. The profile remains fixed during a c
 replaces Chrome before the next job. Browser replacement clears in-memory contexts and cookies.
 
 `headless: false` starts a private Xvfb display, whose startup is included in the browser launch budget.
+The default leaves graphics selection to Chromium on containers without a render device.
+See the [Linux GPU setup](docker.md#optional-linux-gpu-rendering) for Mesa.
+You can [measure rendering costs](docker.md#measure-local-resource-usage) on your own host.
 `softwareRendering: true` explicitly selects ANGLE/SwiftShader for GPU-less containers. It adds CPU
 cost and weakens GPU-process isolation, so use it only for trusted permitted content. Native mode
 reports that actual renderer. Browser profiles and diagnostic scores cannot establish that automation
@@ -234,7 +247,7 @@ returns the upstream error and preserves the cooldown. Other jobs that reach the
 waiting for the cooldown receive HTTP 504 `CRAWL_DEADLINE_EXCEEDED`. Client disconnect closes
 the page. A worker restart preserves cooldowns but cannot preserve connections or queued requests.
 
-All tunable durations are in the generated reference. The schema rejects incompatible navigation,
+All tunable durations are in the annotated reference. The schema rejects incompatible navigation,
 listener, reconnect/cycle and maintenance budgets. The HTTP request timeout limits body reception;
 `crawlDeadlineMs` limits accepted crawls. `chromler.http.controlTimeoutMs` bounds operator execution and
 signals cancellation; browser rollback retains its reserved cleanup budget. Docker health/shutdown
@@ -247,6 +260,14 @@ Browser updates and their scheduler are enabled by default. Set `chromler.browse
 to `false` for manual updates, or set `chromler.browserUpdates.enabled` to `false` to turn both off.
 The [operator commands](deployment.md#browser-updates-and-rollback) handle staging, activation
 and rollback.
+
+New CLI installations explicitly set `chromler.browserUpdates.onFirstStart` to `true`.
+The default for an omitted field is `false`, preserving existing deployments. With both
+update switches on and no manifest in `/app/browsers`, the scheduler can check Stable once
+outside the weekly window. It waits for readiness and an empty queue, then records the
+attempt before downloading. Restarting cannot repeat the attempt. A failed check leaves
+the image available and the next automatic check uses the weekly schedule. If work arrives
+during download the candidate stays staged. A regular window takes precedence when open.
 
 The default window starts Thursday at 07:00 Europe/Rome and lasts 15 minutes. The interruption
 budget is five minutes. A saved local date prevents duplicate scheduling across restart or timezone
@@ -270,11 +291,14 @@ through Friday = 5, and `time` uses 24-hour `HH:mm`.
 }
 ```
 
+The worker reads Google's [Stable index](https://github.com/GoogleChromeLabs/chrome-for-testing#json-api-endpoints)
+for the container architecture. It skips replacement if the running image or active installation
+already has the advertised version or a newer one. Explicit rollback remains available.
 Chrome for Testing downloads use verified browser transport and persist download-service cooldowns.
 Unsupported architectures, archive failures and compatibility failures leave the current selection.
-Activation drains the active crawl within its budget and parks accepted jobs. Local fixtures compare
-native and configured Chrome for runtime version, headers, client hints, locale, timezone and rendering.
-Selection is persisted atomically, with the previous installation retained.
+Activation waits for the active crawl to finish and holds queued requests. The worker checks
+the new browser's version, headers, locale, timezone and rendering before switching.
+It retains the previous installation for rollback.
 
 Rollback has reserved cleanup time even when activation is cancelled. If relaunch fails, the prior
 executable remains selected and readiness can recreate it once the VPN/browser is available.
@@ -301,9 +325,9 @@ for the overall deadline; worker retries retain the original job deadline, attem
 Failed attempts remain in `latest` while the next attempt runs, so a successful retry does not hide
 the preceding stalled phase until it completes.
 
-[Sannysoft and CreepJS commands](cli.md#internal-operator-diagnostics) run through the worker for
-explicitly approved diagnostic origins. Missing pages, pending results, browser changes and unparsed
-results remain incomplete. See [behavior coverage](acceptance.md).
+[Operator diagnostics](cli.md#operator-diagnostics) use the worker and require explicit
+permission for each external origin. Missing pages and unresolved checks produce an
+`INCOMPLETE` report.
 
 ## Persistent state and ownership
 
