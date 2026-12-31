@@ -68,6 +68,7 @@ type Rotation struct {
 type Updates struct {
 	Enabled                bool   `json:"enabled"`
 	Automatic              bool   `json:"automatic"`
+	OnFirstStart           bool   `json:"onFirstStart"`
 	WindowMs               int    `json:"windowMs"`
 	InterruptionMs         int    `json:"interruptionMs"`
 	DownloadTimeoutMs      int    `json:"downloadTimeoutMs"`

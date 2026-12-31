@@ -46,7 +46,7 @@ x-claimed-deployment: &claimed-deployment
 x-setup: &setup
   <<: *runtime
   user: '0:0'
-  entrypoint: ['node', '/app/build/vpn-setup.js']
+  entrypoint: ['/usr/local/bin/chromler', 'vpn-setup']
   network_mode: none
   environment:
     CHROMLER_DEPLOYMENT_DIR: ${CHROMLER_DEPLOYMENT_DIR:-${PWD:-.}}
@@ -129,7 +129,7 @@ services:
     security_opt: ['no-new-privileges:true']
     pids_limit: 256
     mem_limit: 2g
-    entrypoint: ['/usr/bin/tini', '--', 'flock', '-n', '-F', '/app/state', 'node', '/app/build/worker.js']
+    entrypoint: ['/usr/bin/tini', '--', 'flock', '-n', '-F', '/app/state', '/usr/local/bin/chromler', 'worker']
     command: []
     depends_on:
       vpn:
@@ -141,13 +141,7 @@ services:
     logging:
       driver: local
     healthcheck:
-      test:
-        [
-          'CMD',
-          'node',
-          '-e',
-          'fetch("http://127.0.0.1:3000/healthz", {signal: AbortSignal.timeout(Number(process.env.WORKER_HEALTH_REQUEST_TIMEOUT_MS || 4000))}).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))',
-        ]
+      test: ['CMD', '/usr/local/bin/chromler', 'health']
       interval: ${WORKER_HEALTH_INTERVAL:-10s}
       timeout: ${WORKER_HEALTH_TIMEOUT:-5s}
       retries: ${WORKER_HEALTH_RETRIES:-3}
@@ -236,7 +230,7 @@ services:
     cap_drop: [ALL]
     security_opt: ['no-new-privileges:true']
     # Share metadata deadlines with the worker under the same kernel lock.
-    entrypoint: ['/usr/bin/tini', '--', 'flock', '-n', '-F', '/app/state', 'node', '/app/build/http-vpn-check.js']
+    entrypoint: ['/usr/bin/tini', '--', 'flock', '-n', '-F', '/app/state', '/usr/local/bin/chromler', 'http-vpn-check']
     command: []
     restart: 'no'
 

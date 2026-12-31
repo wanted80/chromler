@@ -36,49 +36,25 @@ jobs:
       - name: Validate Compose base and development override
         run: sh scripts/check-compose.sh chromler-test
 
-      - name: Build Rust check image
-        run: docker build --pull --target cli-check --tag chromler-cli-check .
-
-      - name: Verify the Rust CLI offline
+      - name: Check Go sources, coverage and races offline
         run: >-
-          docker run --rm --network none chromler-cli-check sh -ec '
-            cargo fmt --check &&
-            cargo test --locked --offline &&
-            cargo check --locked &&
-            cargo clippy --locked --all-targets --all-features -- -D warnings &&
-            RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps &&
-            cargo build --locked --release
-          '
-
-      - name: Run browser tests without external network access
-        run: >-
-          docker run --rm --network none --read-only
-          --tmpfs /tmp:size=512m,mode=1777 --shm-size 256m
-          --cap-drop ALL --security-opt no-new-privileges:true
-          --pids-limit 256 --memory 1g chromler-test
-
-      - name: Check source quality without external network access
-        run: >-
-          docker run --rm --network none --read-only --tmpfs /tmp
-          chromler-test sh -c '
-            ./node_modules/.bin/oxlint src/ scripts/ --report-unused-disable-directives-severity error &&
-            ./node_modules/.bin/oxfmt . --check &&
-            node scripts/config-reference.mjs --check &&
-            node build/runtime-config.js config.example.jsonc &&
-            node scripts/release-check.mjs
-          '
+          docker run --rm --network none --shm-size 256m
+          --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges:true
+          chromler-test sh scripts/check-go.sh
 
       - name: Build production image
         run: docker build --target runtime --tag chromler-runtime .
 
-      - name: Verify production browser and CLI
-        run: >-
-          docker run --rm --network none --read-only
-          --tmpfs /tmp:size=512m,mode=1777 --shm-size 256m
-          --cap-drop ALL --security-opt no-new-privileges:true
-          --pids-limit 256 --memory 1g chromler-runtime --browser-version
+      - name: Verify Chromium version and startup in the production image
+        run: |
+          for command in --browser-version check-browser; do
+            docker run --rm --network none --read-only \
+              --tmpfs /tmp:size=512m,mode=1777 --shm-size 256m \
+              --cap-drop ALL --security-opt no-new-privileges:true \
+              --pids-limit 256 --memory 1g chromler-runtime "$command"
+          done
 
-      - name: Verify packaged Rust CLI
+      - name: Verify packaged Go CLI
         run: >-
           docker run --rm --network none --read-only
           --entrypoint /app/installation/chromler chromler-runtime --version
@@ -100,11 +76,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Verify tag matches Chromler version
-        run: >-
-          docker run --rm --network none --read-only
-          --mount "type=bind,source=$PWD,target=/release,readonly"
-          node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
-          node /release/scripts/release-check.mjs "$RELEASE_TAG"
+        run: |
+          docker build --target test --tag chromler-release-check .
+          docker run --rm --network none -e RELEASE_TAG chromler-release-check go test -count=1 -run '^TestRelease$' .
 
       - name: Prepare the draft GitHub release
         env:

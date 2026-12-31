@@ -1,7 +1,66 @@
-# Container CLI
+# Chromler CLI
 
 The host-installed `chromler crawl` command and the container CLI submit their requests to the running worker.
 The worker verifies the browser VPN and enforces the request deadline, origin limits, retries and saved cooldowns.
+
+## Host commands
+
+Run `chromler --help` for the command list or `chromler COMMAND --help` for that command's options.
+The host launcher uses your Docker context and the deployment's Compose project. Use
+`chromler --dir DIRECTORY status` to select a deployment explicitly. Supply `--dir` once,
+either before or after the command. The CLI rejects repeated deployment selectors.
+
+The host CLI reads `--timeout-ms` and `prune-images --older-than` as decimal integers.
+For example, `--older-than=010` means ten hours. Image pruning applies across all
+projects on the selected Docker daemon.
+
+For a permitted target, supply its origin and repeat `--allow-origin` for any permitted redirects.
+
+```sh
+chromler crawl https://catalog.example/page --allow-origin https://catalog.example \
+  --expected-selector main --timeout-ms 30000
+```
+
+Add `--json` to include content and metadata in a JSON envelope. Use `--response-type json`
+when the upstream document itself is JSON. A JSON document cannot have an expected CSS selector.
+
+### Dashboard
+
+`chromler dashboard` refreshes the worker's cached status. Press `1` for the overview,
+`2` for diagnostics or `Tab` to switch. Press `R` to refresh and `Q` to quit.
+Arrow keys scroll smaller terminals. Set `NO_COLOR=1` for plain text or use
+`chromler status` for a single snapshot suitable for a pipe.
+
+In this example, Chromler has independently verified the browser VPN exit.
+Gluetun reports a healthy HTTP VPN. Run `chromler check http` to verify its exit.
+
+```text
+   CHROMLER   v1.4.1                              › 1 Overview   2 Diagnostics
+
+  WORKER  ────────────────────────────────────────────────────────────────────
+  ● Ready                             Chromium 152.0.7999.0   ·   Worker 1.4.1
+  windows-nl   ·   nl-NL   ·   Europe/Amsterdam
+
+  CONNECTIONS  ───────────────────────────────────────────────────────────────
+  Browser VPN  ● Verified                 airvpn  ·  Netherlands  ·  192.0.2.1
+  HTTP VPN     ● Healthy (Gluetun)            mullvad  ·  Sweden  ·  192.0.2.2
+
+  ACTIVITY  ──────────────────────────────────────────────────────────────────
+  Queued             Completed          Failed             Cooldowns
+  3                  142                2                  1
+
+  Waiting   ·   Maintenance idle
+  Last success    HTTP 200    600 ms        50 ms waiting    140 ms to headers
+
+
+  Q Quit • R Refresh • Tab Switch view
+```
+
+The diagnostics tab requests local observations only while it is open and `debug.enabled` is true.
+The worker expires observations after the configured retention interval.
+
+## Container commands
+
 For source development, build the matching runtime image and use the development Compose override.
 
 ```sh
@@ -14,27 +73,48 @@ Use a URL you have permission to crawl. Its origin is included in the request. R
 Successful pages go to stdout as HTML and images as their original bytes. Add `--response-type=json`
 to write the original validated JSON text. Omit `--expect-selector` for JSON. Errors go to stderr.
 Use `--help` for usage, `--version` for the CLI version, and `--browser-version` for the image browser version.
+In version mode, `--fingerprint-profile` validates a [preset ID](../internal/browser/presets.json),
+`native` or `random`. It takes precedence over `CHROMLER_FINGERPRINT_PROFILE`.
+The version output stays the same for every valid choice. Crawl requests use the
+[automatic worker profile](configuration.md#automatic-worker-browser-profiles).
 
-The JavaScript `crawl(url, options)` client returns content and runtime metadata for the completed job.
-It accepts `allowedOrigins`, `extraBlockStatuses`, `expectedSelector`, `responseType`, `pageLoadTimeoutMs`, and an abort `signal`.
-With `responseType: 'json'`, the result's `content` is the original JSON string.
-It connects to loopback port 3000 by default. From the host, set `CHROMLER_API_PORT` to the published API port.
-Set browser profile, navigation attempt limits and transport in the worker configuration.
+## Breaking change for JavaScript clients
 
-## Internal operator diagnostics
+The Go release removes the `crawl(url, options)` export from Chromler 1.4.1.
+Applications that imported it must migrate to the [local HTTP API](service.md#crawl-requests).
+Send one `POST /crawl` per job, include the target origin in `allowedOrigins`
+and map `pageLoadTimeoutMs` to `timeoutMs`. The worker handles retries and cooldowns.
+Existing HTTP clients can continue using the same API.
 
-CreepJS and Sannysoft run through the production worker coordinator with VPN verification, policy
-state and the active browser. Run these commands after confirming permission for the diagnostic origin.
+## Operator diagnostics
+
+The dashboard uses local data. The optional commands below contact external services
+through the browser VPN. Run them from the deployment directory only with permission
+for the diagnostic pages, their assets and the required requests. Verify the exit
+first and stop if verification fails.
 
 ```bash
-docker compose exec worker node /app/build/operator.js sannysoft --authorized-origin=https://bot.sannysoft.com
-docker compose exec worker node /app/build/operator.js creepjs --authorized-origin=https://abrahamjuliot.github.io
+docker compose exec worker chromler operator check-vpn --role=browser --wait-ms=120000
+docker compose exec worker chromler operator sannysoft \
+  --authorized-origin=https://bot.sannysoft.com \
+  --authorized-origin=https://cdnjs.cloudflare.com \
+  --authorized-origin=https://cdn.jsdelivr.net
+docker compose exec worker chromler operator creepjs --authorized-origin=https://abrahamjuliot.github.io
 ```
 
-Commands record the actual browser version, profile and observed checks. Missing, pending, unparsed or
-partial results are `INCOMPLETE`, never `PASS`; the command exits nonzero. Configurable diagnostic
-budgets live under `debug`. Completeness requires all seven CreepJS targets with their expected
-fields and the recorded 31 Sannysoft checks; a changed diagnostic layout requires a reviewed parser
-update. Diagnostics do not enable rotation. They stop on a denial or challenge and
-preserve its cooldown. A complete pass is evidence for that diagnostic version, not a guarantee of
-acceptance by other sites. The local dashboard makes no external diagnostic requests.
+Each command allows one top-level GET per diagnostic page. Assets must use GET
+or HEAD and come from an explicitly authorized origin. Include only origins you
+have permission to contact. Without its two library origins, Sannysoft may report
+missing scanner checks. A denial or challenge stops the command and preserves the
+cooldown. Diagnostics never request a tunnel change.
+
+| Result | Meaning | What to check |
+| --- | --- | --- |
+| `PASS` | All required checks passed. The command exits with zero. | The result applies to this diagnostic version. |
+| `FAIL` | The report is complete and some checks failed. | Read `failedChecks`. |
+| `INCOMPLETE` | A page, check or required value is missing or unresolved. | Read `missingChecks`, `incompleteChecks` and any `partial` results. |
+
+For timeouts, check the page and phase in the output. For missing content, inspect
+the counts of blocked scripts, HTTP errors and page exceptions. `blockedScriptSites`
+lists up to eight public domains without full URLs. A listed domain still requires
+explicit authorization before it can be included.

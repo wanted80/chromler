@@ -1,0 +1,448 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/wanted80/chromler/internal/browser"
+	"github.com/wanted80/chromler/internal/config"
+	"github.com/wanted80/chromler/internal/model"
+)
+
+type installation struct {
+	Version string `json:"version"`
+	Path    string `json:"executablePath"`
+}
+type manifest struct {
+	Version  int           `json:"version"`
+	Active   installation  `json:"active"`
+	Previous *installation `json:"previous"`
+	Staged   *installation `json:"staged"`
+	Window   *string       `json:"lastWindow"`
+}
+
+type updater struct {
+	w                 *worker
+	root, image       string
+	cfg               config.Updates
+	policy            *model.Policy
+	mu                sync.Mutex
+	state             manifest
+	firstStartPending bool
+	phase, lastError  string
+	cancel            context.CancelFunc
+	done              chan struct{}
+	transport         http.RoundTripper
+	compatible        func(context.Context, config.Browser, model.Country) error
+}
+
+var versionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
+
+func usable(path string) bool {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != path {
+		return false
+	}
+	f, err := os.Stat(path)
+	return err == nil && f.Mode().IsRegular() && f.Size() > 0 && f.Mode().Perm()&0500 == 0500 && f.Sys().(*syscall.Stat_t).Uid == uint32(os.Getuid())
+}
+
+// The image may be the only working rollback copy. Check both its configured
+// and resolved location again before replacing or pruning an installation.
+func checkImage(root, image string) error {
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	resolvedImage, err := filepath.EvalSymlinks(image)
+	if err != nil {
+		return err
+	}
+	managed := func(base, file string) bool {
+		rel, err := filepath.Rel(base, file)
+		name, _, _ := strings.Cut(rel, string(filepath.Separator))
+		return err != nil || config.Managed(file) || name == "installations" || name == "staging" || strings.HasPrefix(name, "staging-")
+	}
+	if managed(root, image) || managed(resolvedRoot, resolvedImage) {
+		return errors.New("invalid image browser path")
+	}
+	return nil
+}
+
+func (u *updater) openRoot() (*os.Root, error) {
+	if err := checkImage(u.root, u.image); err != nil {
+		return nil, err
+	}
+	return os.OpenRoot(u.root)
+}
+
+func newUpdater(w *worker, root string) (*updater, error) {
+	if err := os.MkdirAll(root, 0700); err != nil {
+		return nil, err
+	}
+	p, err := model.NewPolicy(filepath.Join(root, "download-policy.json"), 0, w.cfg.RateLimitCooldownMs, w.cfg.ChallengeCooldownMs)
+	if err != nil {
+		return nil, err
+	}
+	image := w.cfg.Browser.ExecutablePath
+	if err := checkImage(root, image); err != nil {
+		return nil, err
+	}
+	u := &updater{root: root, image: image, w: w, cfg: w.cfg.BrowserUpdates, policy: p, phase: "idle", compatible: browser.Compatible, transport: &http.Transport{DisableKeepAlives: true}}
+	data, err := os.ReadFile(filepath.Join(root, "manifest.json"))
+	if os.IsNotExist(err) {
+		u.state = manifest{Version: 1, Active: installation{"image", image}}
+		u.firstStartPending = u.cfg.Enabled && u.cfg.Automatic && u.cfg.OnFirstStart
+		return u, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	valid := func(i *installation) bool {
+		if i == nil {
+			return true
+		}
+		if i.Version == "image" && filepath.IsAbs(i.Path) {
+			i.Path = image
+			return true
+		}
+		return versionPattern.MatchString(i.Version) && filepath.Clean(i.Path) == i.Path && filepath.Dir(filepath.Dir(i.Path)) == filepath.Join(root, "installations", i.Version) && filepath.Base(i.Path) == "chrome"
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || len(fields) != 5 || fields["previous"] == nil || fields["staged"] == nil || fields["lastWindow"] == nil ||
+		json.Unmarshal(data, &u.state) != nil || u.state.Version != 1 || !valid(&u.state.Active) || !valid(u.state.Previous) || !valid(u.state.Staged) ||
+		u.state.Active.Version != "image" && !usable(u.state.Active.Path) {
+		return nil, errors.New("invalid browser manifest, retaining installed versions")
+	}
+	return u, nil
+}
+func (u *updater) save(state manifest) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.saveLocked(state)
+}
+func (u *updater) saveLocked(state manifest) error {
+	if err := model.WriteAtomic(filepath.Join(u.root, "manifest.json"), state); err != nil {
+		return err
+	}
+	u.state = state
+	u.firstStartPending = false
+	return nil
+}
+func (u *updater) read() manifest        { u.mu.Lock(); defer u.mu.Unlock(); return u.state }
+func (u *updater) executable() string    { return u.read().Active.Path }
+func (u *updater) setPhase(phase string) { u.mu.Lock(); u.phase = phase; u.mu.Unlock() }
+func (u *updater) snapshot() object {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var last any
+	if u.lastError != "" {
+		last = u.lastError
+	}
+	return object{
+		"version": 1, "active": u.state.Active, "previous": u.state.Previous, "staged": u.state.Staged, "lastWindow": u.state.Window,
+		"enabled": u.cfg.Enabled, "automatic": u.cfg.Automatic, "phase": u.phase, "lastError": last,
+		"onFirstStart": u.cfg.OnFirstStart, "firstStartPending": u.firstStartPending,
+		"schedule": object{"weekday": u.cfg.Weekday, "time": u.cfg.Time, "timezone": u.cfg.Timezone, "windowMs": u.cfg.WindowMs},
+	}
+}
+
+// Stop download traffic and wait for cleanup before requesting a tunnel change.
+// The caller already owns the browser slot, so activation cannot start concurrently.
+func (w *worker) interruptUpdates() <-chan struct{} {
+	if u := w.updates; u != nil {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		if u.cancel != nil {
+			u.cancel()
+		}
+		return u.done
+	}
+	return nil
+}
+
+func (w *worker) recoverTunnel(ctx context.Context, origin, ip string) error {
+	if done := w.interruptUpdates(); done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return w.recovery.Request(ctx, origin, ip)
+}
+
+func window(cfg config.Updates, t time.Time) string {
+	zone, err := time.LoadLocation(cfg.Timezone)
+	if err != nil {
+		return ""
+	}
+	local := t.In(zone)
+	start, err := time.Parse("15:04", cfg.Time)
+	if err != nil || int(local.Weekday()) != cfg.Weekday || cfg.Weekday > 5 || cfg.Weekday < 1 {
+		return ""
+	}
+	elapsed := ((local.Hour()-start.Hour())*60+local.Minute()-start.Minute())*60000 + local.Second()*1000
+	if elapsed < 0 || elapsed >= cfg.WindowMs {
+		return ""
+	}
+	return local.Format(time.DateOnly)
+}
+
+func (u *updater) schedule(ctx context.Context) {
+	if !u.cfg.Automatic || !u.cfg.Enabled {
+		return
+	}
+	ticker := time.NewTicker(ms(u.cfg.PollIntervalMs))
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case t := <-ticker.C:
+			u.automatic(ctx, t)
+		}
+	}
+}
+
+func (u *updater) automatic(ctx context.Context, now time.Time) {
+	_, _ = u.runUpdate(ctx, command{Command: "update"}, now)
+}
+
+// Claim the window and the coordinator under the same lock. On first install
+// the presence of the manifest itself records the one-time attempt, even if
+// the download fails. Existing manifests retain their original format.
+func (u *updater) claimLocked(date string) bool {
+	next := u.state
+	if date == "" {
+		if !u.firstStartPending {
+			return false
+		}
+		blocked := u.w.recovery.Blocked()
+		u.w.mu.Lock()
+		ready, _ := u.w.readinessLocked(blocked)
+		idle := !u.w.active && len(u.w.queue) == 0 && ready
+		u.w.mu.Unlock()
+		if !idle {
+			return false
+		}
+	} else {
+		if next.Window != nil && *next.Window == date {
+			return false
+		}
+		next.Window = &date
+	}
+	if err := u.saveLocked(next); err != nil {
+		u.lastError = "AUTOMATIC_UPDATE_FAILED"
+		return false
+	}
+	if u.busy() || u.w.recovery.Blocked() {
+		u.lastError = "BUSY_WINDOW_SKIPPED"
+		return false
+	}
+	return true
+}
+func (u *updater) busy() bool {
+	u.w.mu.Lock()
+	defer u.w.mu.Unlock()
+	return u.w.active || len(u.w.queue) > 0 || u.w.broken
+}
+
+func (u *updater) update(parent context.Context, cmd command) (reply object, err error) {
+	return u.runUpdate(parent, cmd, time.Time{})
+}
+
+func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time) (reply object, err error) {
+	if !u.cfg.Enabled {
+		return nil, problem("BROWSER_UPDATES_DISABLED", "Browser updates are disabled", 409)
+	}
+	automatic := !tick.IsZero()
+	firstStart := false
+	u.mu.Lock()
+	if automatic {
+		date := window(u.cfg, tick)
+		if !u.cfg.Automatic || u.cancel != nil || !u.claimLocked(date) {
+			u.mu.Unlock()
+			return nil, nil
+		}
+		firstStart = date == ""
+	} else if u.cancel != nil || u.w.recovery.Blocked() {
+		u.mu.Unlock()
+		return nil, problem("MAINTENANCE_BUSY", "Browser coordinator is busy", 409)
+	}
+	ctx, cancel := context.WithCancel(parent)
+	u.cancel = cancel
+	u.done = make(chan struct{})
+	u.lastError = ""
+	u.mu.Unlock()
+	defer func() {
+		cancel()
+		u.mu.Lock()
+		u.phase = "idle"
+		u.cancel = nil
+		close(u.done)
+		u.done = nil
+		if err != nil {
+			var e *model.Error
+			if !errors.As(err, &e) {
+				e = problem("BROWSER_UPDATE_FAILED", "Browser update failed, working installation retained", 503)
+				err = e
+			}
+			if u.lastError == "" {
+				u.lastError = e.Code
+			}
+		}
+		u.mu.Unlock()
+		if err == nil {
+			reply = u.snapshot()
+		}
+	}()
+	downloadOnly := cmd.Command == "update" && cmd.DownloadOnly
+	withinWindow := func() bool {
+		return cmd.OutsideWindow || firstStart || window(u.cfg, time.Now()) != ""
+	}
+	if !downloadOnly && !withinWindow() {
+		return nil, problem("OUTSIDE_MAINTENANCE_WINDOW", "Use --outside-window to explicitly activate outside the maintenance window", 409)
+	}
+	var candidate installation
+	if cmd.Command == "rollback" {
+		previous := u.read().Previous
+		if previous == nil {
+			return nil, problem("NO_PREVIOUS_BROWSER", "No previous browser installation is retained", 409)
+		}
+		candidate = *previous
+	} else {
+		candidate, err = u.download(ctx)
+		if err != nil || downloadOnly {
+			return nil, err
+		}
+		if !withinWindow() || !cmd.OutsideWindow && u.busy() {
+			return nil, problem("BUSY_WINDOW_SKIPPED", "Candidate staged, activation window is busy or ended", 409)
+		}
+	}
+	return nil, u.activate(ctx, candidate)
+}
+
+// Activation owns the same slot as a crawl. Cancellation gives rollback its own bounded budget.
+func (u *updater) activate(parent context.Context, candidate installation) error {
+	old := u.read()
+	if candidate == old.Active {
+		return nil
+	}
+	if candidate.Version != "image" && !usable(candidate.Path) {
+		return errors.New("invalid browser executable")
+	}
+	w := u.w
+	ctx, cancel := context.WithTimeout(parent, ms(u.cfg.InterruptionMs-u.cfg.RollbackTimeoutMs))
+	defer cancel()
+	u.setPhase("draining")
+	w.mu.Lock()
+	w.maintenance = true
+	w.mu.Unlock()
+	defer func() { w.mu.Lock(); w.maintenance = false; w.mu.Unlock(); w.signal() }()
+	select {
+	case w.slot <- struct{}{}:
+		defer func() { <-w.slot }()
+	case <-ctx.Done():
+	case <-time.After(ms(u.cfg.DrainTimeoutMs)):
+		return problem("MAINTENANCE_BUSY", "Worker did not drain before the deadline", 409)
+	}
+	// Cancellation and an available slot can be observed at the same time.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if w.recovery.Blocked() {
+		return problem("VPN_RECOVERING", "VPN recovery has priority", 503)
+	}
+	exit, err := w.check(ctx, true)
+	if err != nil {
+		return err
+	}
+	if err = w.recycle(); err != nil {
+		return err
+	}
+	u.setPhase("checking")
+	b := w.cfg.Browser
+	b.ExecutablePath = candidate.Path
+	check, done := context.WithTimeout(ctx, ms(u.cfg.CompatibilityTimeoutMs))
+	err = u.compatible(check, b, exit.Country)
+	done()
+	if err == nil {
+		u.setPhase("activating")
+		// Always sample the tunnel again. Unchanged evidence can reuse
+		// the still-valid verification obtained before compatibility.
+		exit, err = w.check(ctx, false)
+	}
+	if err == nil {
+		// Only publish the new manifest after the candidate can actually serve crawls.
+		var s session
+		s, err = w.launch(ctx, b, exit.Country)
+		if err == nil {
+			next := old
+			next.Active = candidate
+			next.Previous = &old.Active
+			next.Staged = nil
+			if candidate.Version != "image" && s.Runtime()["version"] != candidate.Version {
+				err = errors.New("launched browser version differs from the Stable manifest")
+			} else if err = ctx.Err(); err == nil {
+				err = u.save(next)
+			}
+			if err == nil {
+				w.mu.Lock()
+				w.browser = s
+				w.jobs = 0
+				w.starts++
+				w.sessionExit = exit
+				w.mu.Unlock()
+				u.prune(next)
+				return nil
+			}
+			_ = s.Close()
+		}
+	}
+	u.setPhase("rolling-back")
+	rollback, finish := context.WithTimeout(context.Background(), ms(u.cfg.RollbackTimeoutMs))
+	defer finish()
+	if e := u.save(old); e != nil {
+		w.mu.Lock()
+		w.broken = true
+		w.mu.Unlock()
+		return stateError()
+	}
+	if current, e := w.check(rollback, false); e != nil || w.ensure(rollback, current) != nil {
+		u.mu.Lock()
+		u.lastError = "BROWSER_ROLLBACK_PENDING"
+		u.mu.Unlock()
+	}
+	return err
+}
+func (u *updater) prune(m manifest) {
+	root, err := u.openRoot()
+	if err == nil {
+		defer root.Close()
+		var files []fs.DirEntry
+		files, err = fs.ReadDir(root.FS(), "installations")
+		for _, f := range files {
+			name := f.Name()
+			if !versionPattern.MatchString(name) || name == m.Active.Version || m.Previous != nil && m.Previous.Version == name || m.Staged != nil && m.Staged.Version == name {
+				continue
+			}
+			err = errors.Join(err, root.RemoveAll(filepath.Join("installations", name)))
+		}
+	}
+	if err != nil {
+		u.mu.Lock()
+		u.lastError = "BROWSER_CLEANUP_FAILED"
+		u.mu.Unlock()
+	}
+}

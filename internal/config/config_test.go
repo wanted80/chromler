@@ -37,7 +37,7 @@ func TestScheduleTimezones(t *testing.T) {
 		raw := strings.Replace(minimal, "{}", `{"browserUpdates":{"timezone":"`+tc.input+`"}}`, 1)
 		c, err := Parse([]byte(raw))
 		u := c.Chromler.BrowserUpdates
-		if err != nil || u.Timezone != tc.name || u.Time != "07:00" {
+		if err != nil || u.Timezone != tc.name || u.OnFirstStart || u.Time != "07:00" {
 			t.Fatalf("legacy schedule %q: %+v, %v", tc.input, u, err)
 		}
 		zone, err := time.LoadLocation(u.Timezone)
@@ -123,7 +123,7 @@ func TestDefaultsAndReference(t *testing.T) {
 	if !reflect.DeepEqual(c, ref) {
 		t.Fatalf("schema defaults differ from example: %+v", c)
 	}
-	if u := c.Chromler.BrowserUpdates; !u.Enabled || !u.Automatic || u.Weekday != 4 || u.Time != "07:00" || u.Timezone != "Europe/Rome" {
+	if u := c.Chromler.BrowserUpdates; u.OnFirstStart || !u.Enabled || !u.Automatic || u.Weekday != 4 || u.Time != "07:00" || u.Timezone != "Europe/Rome" {
 		t.Fatal("existing deployments must keep their weekly maintenance schedule")
 	}
 	if c.Chromler.CrawlDeadlineMs != 420000 || c.Chromler.Browser.MaxRetryDelayMs != 120000 || c.Chromler.VPNRotation.Enabled || !c.VPNs.Browser.Enabled || c.VPNs.HTTP.Enabled {
@@ -188,7 +188,7 @@ func TestGuideAndFileRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.VPNs.Browser.Countries[0] != "Netherlands" || c.VPNs.HTTP.Countries[0] != "Sweden" || c.VPNs.HTTP.Enabled || c.Debug.Enabled || c.Chromler.VPNRotation.Enabled || !c.Chromler.BrowserUpdates.Automatic || c.Chromler.VPNRotation.OriginFailureCooldownMs != 86400000 {
+	if c.VPNs.Browser.Countries[0] != "Netherlands" || c.VPNs.HTTP.Countries[0] != "Sweden" || c.VPNs.HTTP.Enabled || c.Debug.Enabled || c.Chromler.VPNRotation.Enabled || !c.Chromler.BrowserUpdates.Automatic || !c.Chromler.BrowserUpdates.OnFirstStart || c.Chromler.VPNRotation.OriginFailureCooldownMs != 86400000 {
 		t.Fatal("deployment guide defaults changed")
 	}
 	effective, err := Effective([]byte(block))

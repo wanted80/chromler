@@ -1,7 +1,7 @@
 Chromler
 Copyright (c) 2026 Carlo Gadducci. Licensed under MIT; see LICENSE.
 
-Third-party packages, Chromium, Node.js, container base packages and the
+Third-party packages, Chromium, Go, container base packages and the
 separately distributed Gluetun image retain their respective copyrights and
 licenses. Their bundled notices and licenses remain applicable. Chromler's
 license does not replace those component licenses. Container release workflows

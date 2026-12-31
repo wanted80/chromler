@@ -1,71 +1,38 @@
 # syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
-FROM rust:1.100.1-alpine3.25@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0193df54e7caa6d32 AS cli-dependencies
-ENV RUSTUP_TOOLCHAIN=1.101.0
-RUN rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
-WORKDIR /workspace/cli
-COPY cli/Cargo.toml cli/Cargo.lock cli/rust-toolchain.toml ./
-RUN cargo fetch --locked
-COPY README.md config.example.jsonc config.schema.json ../
-COPY cli/src/ ./src/
+FROM golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50 AS toolchain
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download all && go mod verify
+ENV GOTOOLCHAIN=local GOPROXY=off GOFLAGS=-mod=readonly
 
-FROM cli-dependencies AS cli-check
-COPY cli/tests/ ./tests/
-RUN rustup component add rustfmt clippy
+FROM toolchain AS sources
+# Check the repository manifests even when downloading transitives added checksums to the cache stage.
+COPY go.mod go.sum assets.go config.example.jsonc config.schema.json ./
+COPY internal/ ./internal/
+COPY cmd/ ./cmd/
 
-FROM cli-dependencies AS cli-build
-RUN --network=none cargo build --locked --offline --release
+FROM sources AS build
+ENV CGO_ENABLED=0
+RUN --network=none --mount=type=tmpfs,target=/root/.cache/go-build go build -trimpath -ldflags="-s -w" -o /out/chromler ./cmd/chromler \
+ && go build -trimpath -ldflags="-s -w" -o /out/runtime ./cmd/runtime
 
 FROM scratch AS cli-artifact
-COPY --from=cli-build /workspace/cli/target/release/chromler /chromler
+COPY --from=build /out/chromler /chromler
 
-FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS dependencies
-
-ENV PUPPETEER_SKIP_DOWNLOAD=true
-WORKDIR /app
-COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN npm install --global "$(node -p 'require("./package.json").packageManager')" \
-    && pnpm install --frozen-lockfile
-
-FROM dependencies AS build
-COPY tsconfig.json ./
-COPY scripts/ ./scripts/
-COPY src/ ./src/
-RUN pnpm build
-
-FROM build AS production-dependencies
-RUN pnpm prune --prod --ignore-scripts
-
-FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS browser
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends chromium ca-certificates fonts-liberation tini unzip xvfb \
-    && rm -rf /var/lib/apt/lists/*
-ENV NODE_ENV=production \
-    PUPPETEER_SKIP_DOWNLOAD=true \
-    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
-    CHROMLER_NO_SANDBOX=1 \
-    XDG_CONFIG_HOME=/tmp/chromium-config \
-    XDG_CACHE_HOME=/tmp/chromium-cache
-WORKDIR /app
-RUN mkdir /app/state /app/browsers && chown node:node /app/state /app/browsers
-USER node
-
-FROM browser AS test
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/build ./build
-COPY --from=build /app/src ./src
-COPY package.json tsconfig.json .oxlintrc.json .oxfmtrc.json .gitignore config.example.jsonc config.schema.json ./
-COPY cli/Cargo.toml cli/Cargo.lock ./cli/
-COPY pnpm-lock.yaml pnpm-workspace.yaml README.md LICENSE NOTICE CONTRIBUTING.md SECURITY.md release-please-config.json compose*.yaml ./
-COPY .release-please-manifest.json Dockerfile ./
-COPY scripts/ ./scripts/
-COPY docs/ ./docs/
-COPY .github/ ./.github/
-COPY .devcontainer/devcontainer.json ./.devcontainer/devcontainer.json
-COPY .env.example resolv.conf ./
+FROM toolchain AS test
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-liberation xvfb tini \
+ && rm -rf /var/lib/apt/lists/*
+ENV CHROMLER_NO_SANDBOX=1 XDG_CONFIG_HOME=/tmp/chromium-config XDG_CACHE_HOME=/tmp/chromium-cache
+COPY --from=sources /app/ ./
+COPY docs/deployment.md ./docs/
+COPY scripts/*.go scripts/check-go.sh ./scripts/
+COPY assets_test.go Dockerfile compose*.yaml release-please-config.json .release-please-manifest.json .env.example ./
+RUN --network=none --mount=type=tmpfs,target=/root/.cache/go-build go build -o /usr/local/bin/check-compose ./scripts/check-compose.go \
+ && go build -o /usr/local/bin/chromler ./cmd/runtime
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "--test", "--test-concurrency=1", "build/tests/*.test.js", "scripts/*.test.mjs"]
+CMD ["go", "test", "-count=1", "-p=1", "./..."]
 
-FROM browser AS runtime
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS runtime-base
 # x-release-please-start-version
 LABEL org.opencontainers.image.source="https://github.com/wanted80/chromler" \
       org.opencontainers.image.title="Chromler" \
@@ -73,15 +40,27 @@ LABEL org.opencontainers.image.source="https://github.com/wanted80/chromler" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.authors="Carlo Gadducci"
 # x-release-please-end
-COPY --from=production-dependencies /app/node_modules ./node_modules
-COPY --from=build /app/build/*.js ./build/
-COPY --from=build /app/build/browser-profiles/ ./build/browser-profiles/
-COPY --from=build /app/build/internal/ ./build/internal/
-COPY package.json LICENSE NOTICE ./
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends chromium ca-certificates fonts-liberation tini xvfb util-linux tzdata \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd -g 1000 chromler && useradd --uid 1000 --gid 1000 --create-home chromler \
+ && install -d -o 1000 -g 1000 -m 0700 /app/state /app/browsers
+ENV CHROMLER_NO_SANDBOX=1 XDG_CONFIG_HOME=/tmp/chromium-config XDG_CACHE_HOME=/tmp/chromium-cache
+WORKDIR /app
+COPY LICENSE NOTICE ./
 COPY compose.yaml resolv.conf .env.example config.example.jsonc config.schema.json ./installation/
-COPY --from=cli-artifact /chromler ./installation/chromler
-USER root
-RUN chmod +x /app/build/chromler.js && ln -s /app/build/chromler.js /usr/local/bin/chromler
-USER node
-ENTRYPOINT ["/usr/bin/tini", "--", "node", "/app/build/chromler.js"]
+COPY --from=build /out/chromler ./installation/chromler
+COPY --from=build /out/runtime /usr/local/bin/chromler
+USER chromler
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/chromler"]
 CMD ["--help"]
+
+# Optional Linux DRM deployment. Keep Vulkan drivers out of the default image.
+FROM runtime-base AS runtime-gpu
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends mesa-vulkan-drivers \
+ && rm -rf /var/lib/apt/lists/*
+USER chromler
+
+FROM runtime-base AS runtime

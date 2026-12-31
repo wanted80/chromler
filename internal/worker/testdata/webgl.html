@@ -1,0 +1,46 @@
+<!doctype html>
+<link rel="icon" href="data:,">
+<main>unavailable</main>
+<script>
+// A small deterministic shader workload. Each pass covers a 512x512 canvas
+// and reads one pixel back, so deferred or lost draws cannot count as success.
+function render(api) {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 512
+  const gl = canvas.getContext(api, { antialias: false })
+  if (!gl) return false
+  const program = gl.createProgram()
+  function attach(type, source) {
+    const shader = gl.createShader(type)
+    gl.shaderSource(shader, source)
+    gl.compileShader(shader)
+    gl.attachShader(program, shader)
+    gl.deleteShader(shader)
+  }
+  attach(gl.VERTEX_SHADER, 'attribute vec2 p; void main(){gl_Position=vec4(p,0.,1.);}')
+  attach(gl.FRAGMENT_SHADER, 'precision mediump float; uniform vec4 color; void main(){gl_FragColor=color;}')
+  gl.linkProgram(program)
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return false
+  gl.useProgram(program)
+  const vertices = gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, vertices)
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW)
+  const p = gl.getAttribLocation(program, 'p')
+  gl.enableVertexAttribArray(p)
+  gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0)
+  const color = gl.getUniformLocation(program, 'color')
+  const pixel = new Uint8Array(4)
+  for (let i = 0; i < 8; i++) {
+    const red = i % 2
+    gl.uniform4f(color, red, 1-red, 0, 1)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    gl.readPixels(256, 256, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+    if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR ||
+        pixel[0] !== 255*red || pixel[1] !== 255*(1-red) || pixel[2] !== 0 || pixel[3] !== 255) return false
+  }
+  gl.deleteBuffer(vertices)
+  gl.deleteProgram(program)
+  return true
+}
+if (render('webgl') && render('webgl2')) document.querySelector('main').textContent = 'rendered'
+</script>

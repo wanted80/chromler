@@ -1,5 +1,7 @@
 build/
-cli/target/
+coverage.out
+/chromler
+/runtime
 dist/
 node_modules/
 .DS_Store
@@ -18,3 +20,6 @@ secrets/
 .pnpm-store/
 
 config.jsonc
+
+core
+core.*
