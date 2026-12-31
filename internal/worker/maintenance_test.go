@@ -317,3 +317,73 @@ func TestMaintenanceRetainsImageAcrossSymlinkChanges(t *testing.T) {
 		t.Fatal("pruning did not protect the configured image")
 	}
 }
+
+func TestNextWindow(t *testing.T) {
+	cfg := config.Updates{Enabled: true, Automatic: true, Timezone: "Europe/Rome", Weekday: 4, Time: "07:00", WindowMs: 900000}
+	before := time.Date(2026, 3, 26, 5, 45, 0, 0, time.UTC)
+	date := "2026-03-26"
+	for _, tc := range []struct {
+		now   time.Time
+		last  *string
+		start string
+		wait  time.Duration
+	}{
+		{before, nil, "2026-03-26T07:00:00+01:00", 15 * time.Minute},
+		{before.Add(20 * time.Minute), nil, "2026-03-26T07:00:00+01:00", 0},
+		{before.Add(20 * time.Minute), &date, "2026-04-02T07:00:00+02:00", 167*time.Hour - 5*time.Minute},
+		{before.Add(30 * time.Minute), nil, "2026-04-02T07:00:00+02:00", 167*time.Hour - 15*time.Minute},
+		{before.AddDate(0, 0, 3), nil, "2026-04-02T07:00:00+02:00", 95*time.Hour + 15*time.Minute},
+	} {
+		got := nextWindow(cfg, tc.last, tc.now).(object)
+		if got["startsAt"] != tc.start || got["inMs"] != tc.wait.Milliseconds() || window(cfg, tc.now.Add(tc.wait)) == "" {
+			t.Fatalf("wrong maintenance window at %v: %v", tc.now, got)
+		}
+	}
+	cfg.Automatic = false
+	if nextWindow(cfg, nil, before) != nil {
+		t.Fatal("manual mode advertised automatic activation")
+	}
+	cfg.Automatic = true
+	cfg.Timezone = "Invalid/Zone"
+	if nextWindow(cfg, nil, before) != nil {
+		t.Fatal("invalid timezone produced a window")
+	}
+}
+
+func TestSkippedMaintenanceStart(t *testing.T) {
+	cfg := config.Updates{Enabled: true, Automatic: true, Timezone: "Africa/Cairo", Weekday: 5, Time: "00:00", WindowMs: 900000}
+	// Cairo jumps from Thursday 23:59 to Friday 01:00 on April 24.
+	before := time.Date(2026, 4, 23, 12, 0, 0, 0, time.UTC)
+	got := nextWindow(cfg, nil, before).(object)
+	start := before.Add(time.Duration(got["inMs"].(int64)) * time.Millisecond)
+	if got["startsAt"] != "2026-05-01T00:00:00+03:00" || got["endsAt"] != "2026-05-01T00:15:00+03:00" ||
+		window(cfg, before.Add(10*time.Hour)) != "" || window(cfg, start) != "2026-05-01" {
+		t.Fatal(got)
+	}
+}
+
+func TestMaintenanceEndsByLocalMidnight(t *testing.T) {
+	cfg := config.Updates{Enabled: true, Automatic: true, Timezone: "Asia/Jerusalem", Weekday: 5, Time: "01:00", WindowMs: 23 * 3600000}
+	// The clock advances one hour during this Friday's window.
+	midnight := time.Date(2026, 3, 27, 21, 0, 0, 0, time.UTC)
+	inside := midnight.Add(-time.Millisecond)
+	got := nextWindow(cfg, nil, inside).(object)
+	if got["endsAt"] != "2026-03-28T00:00:00+03:00" || window(cfg, inside) != "2026-03-27" || window(cfg, midnight) != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestMaintenanceWindowMillisecondBoundary(t *testing.T) {
+	cfg := config.Updates{Enabled: true, Automatic: true, Timezone: "Europe/Rome", Weekday: 4, Time: "07:00", WindowMs: 1500}
+	start := time.Date(2026, 1, 8, 6, 0, 0, 0, time.UTC)
+	end := start.Add(1500 * time.Millisecond)
+	inside := end.Add(-time.Nanosecond)
+	open := nextWindow(cfg, nil, inside).(object)
+	if open["endsAt"] != "2026-01-08T07:00:01.5+01:00" || open["inMs"] != int64(0) || window(cfg, inside) != "2026-01-08" {
+		t.Fatal(open)
+	}
+	next := nextWindow(cfg, nil, end).(object)
+	if next["startsAt"] != "2026-01-15T07:00:00+01:00" || window(cfg, end) != "" {
+		t.Fatal(next)
+	}
+}

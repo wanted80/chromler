@@ -396,6 +396,12 @@ Use `chromler browser status` to check the running `browserVersion`. The image's
 and may still be awaiting activation. `lastWindow` records the date the scheduler claimed,
 even if the worker was busy or activation failed.
 
+`nextWindow` shows the next unclaimed weekly window. `startsAt` and `endsAt` include
+the UTC offset for the configured timezone. `remaining` and `inMs` show the time until
+it starts, or zero during an open window. With automatic updates off, `nextWindow` is
+`null`. If a clock change skips the scheduled local start time, Chromler skips that
+week's window. A pending first-start check can still run before the weekly window.
+
 `lastUpdate` shows the last completed operation, its `finishedAt` time in Unix milliseconds
 and the target `version` when known. A failure includes an `errorCode` and a short `reason`.
 The result and `lastError` survive worker restarts. A successful operation clears `lastError`.

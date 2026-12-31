@@ -101,6 +101,7 @@ func TestOperatorAndLocalEndpoints(t *testing.T) {
 		check(true, "POST", "/control", body, 400, "INVALID_COMMAND")
 	}
 	check(true, "POST", "/control", `{"command":"status"}`, 200, "previous")
+	check(true, "POST", "/control", `{"command":"status"}`, 200, "nextWindow")
 	check(true, "POST", "/control", `{"command":"check-vpn","role":"http"}`, 200, "verified")
 	check(true, "POST", "/control", `{"command":"rollback","outsideWindow":true}`, 409, "NO_PREVIOUS_BROWSER")
 	check(true, "POST", "/control", `{"command":"creepjs"}`, 400, "DIAGNOSTIC_AUTHORIZATION_REQUIRED")

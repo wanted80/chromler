@@ -134,8 +134,9 @@ func (w *worker) operator(out http.ResponseWriter, r *http.Request) {
 func (w *worker) dispatch(ctx context.Context, cmd command) (object, error) {
 	switch cmd.Command {
 	case "status":
-		reply := w.updates.snapshot()
 		status := w.status()
+		reply := status["maintenance"].(object)
+		reply["nextWindow"] = nextWindow(w.updates.cfg, reply["lastWindow"].(*string), time.Now())
 		for _, key := range []string{"ready", "browserVersion", "browserProfile", "recovery", "vpnMetadata"} {
 			reply[key] = status[key]
 		}

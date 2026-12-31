@@ -193,21 +193,55 @@ func (w *worker) recoverTunnel(ctx context.Context, origin, ip string) error {
 	return w.recovery.Request(ctx, origin, ip)
 }
 
-func window(cfg config.Updates, t time.Time) string {
+// scheduledWindow returns the current or next unclaimed weekly interval [start, end).
+func scheduledWindow(cfg config.Updates, last *string, now time.Time) (time.Time, time.Time) {
 	zone, err := time.LoadLocation(cfg.Timezone)
-	if err != nil {
+	clock, parseErr := time.Parse("15:04", cfg.Time)
+	if err != nil || parseErr != nil || cfg.Weekday < 1 || cfg.Weekday > 5 {
+		return time.Time{}, time.Time{}
+	}
+	local := now.In(zone)
+	days := (cfg.Weekday - int(local.Weekday()) + 7) % 7
+	for ; ; days += 7 {
+		start := time.Date(local.Year(), local.Month(), local.Day()+days, clock.Hour(), clock.Minute(), 0, 0, zone)
+		// A clock change can skip the requested local time. Rebuild next
+		// week's start from the configured clock, not the adjusted time.
+		if int(start.Weekday()) != cfg.Weekday || start.Hour() != clock.Hour() || start.Minute() != clock.Minute() {
+			continue
+		}
+		end := start.Add(ms(cfg.WindowMs))
+		// A shorter day must still respect the local midnight limit.
+		if end.Day() != start.Day() {
+			end = time.Date(start.Year(), start.Month(), start.Day()+1, 0, 0, 0, 0, zone)
+		}
+		if now.Before(end) && (last == nil || *last != start.Format(time.DateOnly)) {
+			return start, end
+		}
+	}
+}
+
+func window(cfg config.Updates, now time.Time) string {
+	start, _ := scheduledWindow(cfg, nil, now)
+	if start.IsZero() || now.Before(start) {
 		return ""
 	}
-	local := t.In(zone)
-	start, err := time.Parse("15:04", cfg.Time)
-	if err != nil || int(local.Weekday()) != cfg.Weekday || cfg.Weekday > 5 || cfg.Weekday < 1 {
-		return ""
+	return start.Format(time.DateOnly)
+}
+
+// Report the next unclaimed weekly window, independently of any first-start check.
+func nextWindow(cfg config.Updates, last *string, now time.Time) any {
+	if !cfg.Enabled || !cfg.Automatic {
+		return nil
 	}
-	elapsed := ((local.Hour()-start.Hour())*60+local.Minute()-start.Minute())*60000 + local.Second()*1000
-	if elapsed < 0 || elapsed >= cfg.WindowMs {
-		return ""
+	start, end := scheduledWindow(cfg, last, now)
+	if start.IsZero() {
+		return nil
 	}
-	return local.Format(time.DateOnly)
+	wait := max(time.Duration(0), start.Sub(now))
+	return object{
+		"startsAt": start.Format(time.RFC3339Nano), "endsAt": end.Format(time.RFC3339Nano),
+		"inMs": wait.Milliseconds(), "remaining": wait.Round(time.Second).String(),
+	}
 }
 
 func (u *updater) schedule(ctx context.Context) {
