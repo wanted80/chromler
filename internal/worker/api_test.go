@@ -455,3 +455,22 @@ func TestSnapshotSizeBound(t *testing.T) {
 		t.Fatal("oversized snapshot")
 	}
 }
+
+func TestSnapshotWireFormat(t *testing.T) {
+	const limit = 64 << 10
+	padding := strings.Repeat("x", limit-len(`{"value":""}`)-1)
+	for _, test := range []struct {
+		value any
+		want  string
+	}{
+		{padding, `{"value":"` + padding + `"}`},
+		{padding + "x", `{"message":"Snapshot exceeded 64 KiB","truncated":true}`},
+		{make(chan int), `{"unavailable":true}`},
+	} {
+		out := httptest.NewRecorder()
+		sendSnapshot(out, object{"value": test.value})
+		if out.Code != 200 || out.Header().Get("Content-Type") != "application/json; charset=utf-8" || out.Body.String() != test.want+"\n" {
+			t.Fatalf("unexpected snapshot response: %d bytes, status %d", out.Body.Len(), out.Code)
+		}
+	}
+}

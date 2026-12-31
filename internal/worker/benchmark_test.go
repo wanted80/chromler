@@ -188,6 +188,34 @@ func BenchmarkHealth(b *testing.B) {
 	}
 }
 
+func BenchmarkDiagnosticsResponse(b *testing.B) {
+	for _, n := range []int{0, 100} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			w := benchmarkWorker(b)
+			w.debug.Enabled = true
+			w.debug.DemandRetentionMs = 60000
+			w.diag.begin("https://catalog.example")
+			for i := range n {
+				if err := w.policy.Cooldown([]string{fmt.Sprintf("https://site%d.example", i)}, 3600000, "fixture"); err != nil {
+					b.Fatal(err)
+				}
+			}
+			req := httptest.NewRequest(http.MethodGet, "http://localhost:3000/debug/snapshot", nil)
+			out := httptest.NewRecorder()
+			w.ServeHTTP(out, req)
+			if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), `"queue"`) {
+				b.Fatal("missing diagnostic snapshot")
+			}
+			sink := benchmarkOutput{}
+			b.ReportAllocs()
+			for b.Loop() {
+				w.ServeHTTP(sink, req)
+			}
+			w.diag.timer.Stop()
+		})
+	}
+}
+
 func BenchmarkWebGL(b *testing.B) {
 	for _, mode := range graphicsModes {
 		b.Run(mode.name, func(b *testing.B) {

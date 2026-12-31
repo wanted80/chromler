@@ -120,6 +120,22 @@ func send(out http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(out).Encode(value)
 }
 
+func sendSnapshot(out http.ResponseWriter, data object) {
+	// Check the exact response size, including the encoder's trailing newline.
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(data); err != nil {
+		send(out, 200, object{"unavailable": true})
+		return
+	}
+	if buf.Len() > model.MaxSnapshotBytes {
+		send(out, 200, object{"truncated": true, "message": "Snapshot exceeded 64 KiB"})
+		return
+	}
+	out.Header().Set("Content-Type", "application/json; charset=utf-8")
+	out.WriteHeader(200)
+	_, _ = out.Write(buf.Bytes())
+}
+
 var sensitive = regexp.MustCompile(`(?i)https?://[^\s<>"']+|\b(proxy-authorization|authorization|set-cookie|cookie|password|passwd|secret|token|api[_-]?key)\s*[:=][^\r\n]*`)
 var controls = regexp.MustCompile(`\p{Cc}+`)
 
@@ -225,10 +241,7 @@ func (w *worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 		data["browserProfile"] = status["browserProfile"]
 		data["vpn"] = object{"independentlyVerifiedExit": status["exitIp"], "country": status["country"], "countryCode": status["countryCode"], "lastGuardCheckAt": status["lastGuardCheckAt"]}
 		data["queue"] = object{"active": status["active"], "queued": status["queued"], "completed": status["completed"], "failed": status["failed"], "browserStarts": status["browserStarts"], "connected": connected}
-		if b, _ := json.Marshal(data); len(b) >= 64<<10 {
-			data = object{"truncated": true, "message": "Snapshot exceeded 64 KiB"}
-		}
-		send(out, 200, data)
+		sendSnapshot(out, data)
 	case "POST /crawl":
 		media, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
 		if !strings.EqualFold(strings.TrimSpace(media), "application/json") {
