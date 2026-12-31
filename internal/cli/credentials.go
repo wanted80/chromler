@@ -66,7 +66,7 @@ func (o *installOptions) credentials() error {
 			return input("Supply --wireguard FILE or run install in a terminal.")
 		}
 		if interactive && o.provider == "" {
-			progress("Setup", "Supported providers: airvpn, fastestvpn, ivpn, mullvad, nordvpn, protonvpn, surfshark, windscribe")
+			progress("Setup", "Supported providers: "+strings.Join(config.Providers(), ", "))
 		}
 		if err := ask("Browser VPN provider", &o.provider, "airvpn"); err != nil {
 			return err

@@ -13,7 +13,7 @@ import (
 )
 
 // Verify applied settings inside Gluetun before trusting its health check.
-const vpnSettings = `
+var vpnSettings = `
 test -f /gluetun/wireguard/ready
 test -s /run/vpn-status/applied.json
 address=127.0.0.1:8000
@@ -21,7 +21,7 @@ if [ "$1" = http ]; then address=0.0.0.0:8000; fi
 for setting in VPN_TYPE=wireguard HEALTH_RESTART_VPN=on PUBLICIP_FILE=/run/vpn-status/ip HTTP_CONTROL_SERVER_ADDRESS=$address; do
   tr "\000" "\n" < /proc/1/environ | grep -Fqx "$setting"
 done
-tr "\000" "\n" < /proc/1/environ | grep -Eq '^VPN_SERVICE_PROVIDER=(airvpn|fastestvpn|ivpn|mullvad|nordvpn|protonvpn|surfshark|windscribe)$'
+tr "\000" "\n" < /proc/1/environ | grep -Eq '^VPN_SERVICE_PROVIDER=(` + strings.Join(config.Providers(), "|") + `)$'
 test -f /gluetun/wireguard/control-auth.toml
 if [ "$1" = browser ]; then
   grep -Fq 'routes = ["GET /v1/vpn/status", "PUT /v1/vpn/status"]' /gluetun/wireguard/control-auth.toml

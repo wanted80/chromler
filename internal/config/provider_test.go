@@ -2,8 +2,22 @@ package config
 
 import (
 	"maps"
+	"slices"
 	"testing"
 )
+
+func TestProvidersMatchSchema(t *testing.T) {
+	schema, err := schemaForProcess()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"browser", "http"} {
+		enum := schema.Properties["vpns"].Properties[role].Properties["provider"].Enum
+		if !slices.EqualFunc(Providers(), enum, func(provider string, value any) bool { return provider == value }) {
+			t.Errorf("%s providers %v differ from schema %v", role, Providers(), enum)
+		}
+	}
+}
 
 func TestHTTPCountryCatalog(t *testing.T) {
 	for name, code := range map[string]string{

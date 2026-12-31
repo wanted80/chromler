@@ -11,9 +11,11 @@ import (
 	"golang.org/x/text/language/display"
 )
 
-var providers = []string{"airvpn", "fastestvpn", "ivpn", "mullvad", "nordvpn", "protonvpn", "surfshark", "windscribe"}
+func Providers() []string {
+	return []string{"airvpn", "fastestvpn", "ivpn", "mullvad", "nordvpn", "protonvpn", "surfshark", "windscribe"}
+}
 
-func ValidProvider(provider string) bool { return slices.Contains(providers, provider) }
+func ValidProvider(provider string) bool { return slices.Contains(Providers(), provider) }
 
 func countryKey(value string) string {
 	return strings.ToLower(strings.Join(strings.Fields(value), " "))
