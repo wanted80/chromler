@@ -53,7 +53,7 @@ func fixtureSession(t *testing.T) *Session {
 }
 
 func localHooks(site string) model.Hooks {
-	allowed := func(raw string) bool { return origin(raw) == site }
+	allowed := func(raw string) bool { return model.CanonicalOrigin(raw) == site }
 	return model.Hooks{
 		Navigation: func(raw string) error {
 			if !allowed(raw) {

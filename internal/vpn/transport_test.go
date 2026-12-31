@@ -122,7 +122,7 @@ func TestMetadataSaturatesRetryAfterAndRestoresOlderSaves(t *testing.T) {
 	}
 	mustWrite(t, m.path, []byte(strings.Replace(raw, "9007199254740991", "9007199254741000", 1)))
 	m = fakeMetadata(t, cfg, &calls)
-	if m.data.Roles["browser"].RetryAt != maxSafe {
+	if m.data.Roles["browser"].RetryAt != model.MaxSafeInteger {
 		t.Fatal("oversized deadline was not restored")
 	}
 	if _, err := m.Check(t.Context(), "http", true); err == nil || calls.Load() != 0 {

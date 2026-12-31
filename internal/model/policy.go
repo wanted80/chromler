@@ -59,7 +59,7 @@ func NewPolicy(path string, spacing, rate, challenge int) (*Policy, error) {
 					return nil, bad
 				}
 			}
-			if site.RetryAt < 0 || site.RetryAt > maxSafe || site.NextAt < 0 || site.NextAt > maxSafe {
+			if site.RetryAt < 0 || site.RetryAt > MaxSafeInteger || site.NextAt < 0 || site.NextAt > MaxSafeInteger {
 				return nil, bad
 			}
 			p.merge(origin, site, now)
@@ -111,7 +111,7 @@ func (p *Policy) Record(origin string, e *Error) error {
 	now := time.Now().UnixMilli()
 	site := Site{NextAt: now + p.spacing}
 	if d := p.Delay(e); d != nil && *d > 0 {
-		site.RetryAt = min(maxSafe, now+min(*d, maxSafe))
+		site.RetryAt = min(MaxSafeInteger, now+min(*d, MaxSafeInteger))
 		site.Reason = "server-cooldown"
 		if e.UpstreamStatus == 429 {
 			site.Reason = "rate-limited"
@@ -128,7 +128,7 @@ func (p *Policy) Cooldown(origins []string, delayMs int64, reason string) error 
 	defer p.mu.Unlock()
 	now := time.Now().UnixMilli()
 	for _, origin := range origins {
-		p.merge(origin, Site{RetryAt: min(maxSafe, now+min(delayMs, maxSafe)), Reason: reason}, now)
+		p.merge(origin, Site{RetryAt: min(MaxSafeInteger, now+min(delayMs, MaxSafeInteger)), Reason: reason}, now)
 	}
 	return p.save(now)
 }

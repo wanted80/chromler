@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -58,9 +59,9 @@ func selectorMismatch(doc *goquery.Document, selector string) string {
 
 // Match document serialization including the doctype and top-level comments.
 // Return null from the renderer before sending an obviously oversized string.
-const serializeDocument = `(()=>{
+var serializeDocument = `(()=>{
  const html=Array.from(document.childNodes,n=>n===document.documentElement?n.outerHTML:new XMLSerializer().serializeToString(n)).join("");
- return html.length>5242880?null:html;
+ return html.length>` + strconv.Itoa(model.MaxDocumentBytes) + `?null:html;
 })()`
 
 func (c *capture) html() (string, error) {
@@ -70,7 +71,7 @@ func (c *capture) html() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if data == nil || len(*data) > maxDocument {
+	if data == nil || len(*data) > model.MaxDocumentBytes {
 		return "", c.main.contentError("CONTENT_TOO_LARGE", tooLarge.Error())
 	}
 	return *data, nil

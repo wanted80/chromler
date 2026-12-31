@@ -10,6 +10,7 @@ import (
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/zstd"
+	"github.com/wanted80/chromler/internal/model"
 )
 
 func TestStrictEncodings(t *testing.T) {
@@ -60,7 +61,7 @@ func TestStrictEncodings(t *testing.T) {
 			t.Errorf("accepted unverified encoding %s", encoding)
 		}
 	}
-	oversized := bytes.Repeat([]byte(" "), maxDocument+1)
+	oversized := bytes.Repeat([]byte(" "), model.MaxDocumentBytes+1)
 	if _, err := decodeJSON(compressed(oversized), "x-chromler-gzip"); !errors.Is(err, tooLarge) {
 		t.Error("accepted oversized decoded response")
 	}
@@ -70,7 +71,7 @@ func TestStrictEncodings(t *testing.T) {
 }
 
 func TestGzipSizeIsOnlyAHint(t *testing.T) {
-	raw := bytes.Repeat([]byte("1"), maxDocument)
+	raw := bytes.Repeat([]byte("1"), model.MaxDocumentBytes)
 	encoded := compressed(raw)
 	got, err := decodeJSON(encoded, "x-chromler-x-gzip")
 	if err != nil || !bytes.Equal(got, raw) {

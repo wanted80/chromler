@@ -11,6 +11,7 @@ import (
 	"github.com/chromedp/cdproto/fetch"
 	cdio "github.com/chromedp/cdproto/io"
 	"github.com/chromedp/chromedp"
+	"github.com/wanted80/chromler/internal/model"
 )
 
 func (c *capture) stream(id fetch.RequestID, expected int) ([]byte, error) {
@@ -25,7 +26,7 @@ func (c *capture) stream(id fetch.RequestID, expected int) ([]byte, error) {
 		if err := c.send("IO.read", cdio.ReadParams{Handle: open.Stream, Size: 64 << 10}, &chunk); err != nil {
 			return nil, err
 		}
-		if len(body)+len(chunk.Data) > maxDocument {
+		if len(body)+len(chunk.Data) > model.MaxDocumentBytes {
 			return nil, tooLarge
 		}
 		body = append(body, chunk.Data...)
@@ -91,7 +92,7 @@ func (c *capture) progress(e *cdb.EventDownloadProgress) error {
 	if d == nil || d.guid == "" || d.guid != e.GUID {
 		return nil
 	}
-	if e.ReceivedBytes > maxDocument {
+	if e.ReceivedBytes > model.MaxDocumentBytes {
 		return d.response.contentError("CONTENT_TOO_LARGE", tooLarge.Error())
 	}
 	if e.State == "canceled" {

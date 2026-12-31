@@ -15,11 +15,11 @@ import (
 
 func TestPerOriginContexts(t *testing.T) {
 	s := fixtureSession(t)
-	a, err := s.contextID(t.Context(), origin("https://CATALOG.example:443/a"))
+	a, err := s.contextID(t.Context(), model.CanonicalOrigin("https://CATALOG.example:443/a"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.contextID(t.Context(), origin("https://catalog.example/b"))
+	b, err := s.contextID(t.Context(), model.CanonicalOrigin("https://catalog.example/b"))
 	if err != nil || a != b {
 		t.Fatalf("equivalent origins split a warm context: %q, %q, %v", a, b, err)
 	}

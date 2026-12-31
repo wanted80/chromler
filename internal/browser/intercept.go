@@ -70,7 +70,7 @@ func (c *capture) noteBlockedScript(raw, method string) {
 	if len(sites) >= 8 || method != "GET" && method != "HEAD" {
 		return
 	}
-	host, ok := strings.CutPrefix(origin(raw), "https://")
+	host, ok := strings.CutPrefix(model.CanonicalOrigin(raw), "https://")
 	if !ok || len(host) > 253 || strings.ContainsAny(host, ":[]") {
 		return
 	}
@@ -105,7 +105,7 @@ func (c *capture) request(e *fetch.EventRequestPaused, main bool) error {
 				return &model.Error{Code: "TARGET_NOT_ALLOWED", Status: 400, Message: "Unexpected diagnostic navigation"}
 			}
 			c.diagnosticStarted = true
-		} else if (e.Request.Method != "GET" && e.Request.Method != "HEAD") || !slices.Contains(c.req.AllowedOrigins, origin(raw)) {
+		} else if (e.Request.Method != "GET" && e.Request.Method != "HEAD") || !slices.Contains(c.req.AllowedOrigins, model.CanonicalOrigin(raw)) {
 			if e.ResourceType == "Script" {
 				c.noteBlockedScript(raw, e.Request.Method)
 			}
@@ -121,7 +121,7 @@ func (c *capture) request(e *fetch.EventRequestPaused, main bool) error {
 			return err
 		}
 	} else if strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://") {
-		if c.denied[raw] || c.denied[origin(raw)] || !c.hooks.Resource(raw) {
+		if c.denied[raw] || c.denied[model.CanonicalOrigin(raw)] || !c.hooks.Resource(raw) {
 			return c.abort(e.RequestID)
 		}
 	}
@@ -182,7 +182,7 @@ func (c *capture) paused(e *fetch.EventRequestPaused) error {
 		}
 		c.denied[raw] = true
 		if status == 429 || refusal.Code == "SITE_CHALLENGE" || r.wait != nil && *r.wait > 0 {
-			c.denied[origin(raw)] = true
+			c.denied[model.CanonicalOrigin(raw)] = true
 		}
 		if err := c.hooks.OnError(raw, refusal); err != nil {
 			return err
@@ -207,7 +207,7 @@ func (c *capture) paused(e *fetch.EventRequestPaused) error {
 				return errors.New("invalid redirect destination")
 			}
 			// Never overflow time.Duration, even on a many-digit server delay.
-			delay := time.Duration(min(*r.wait, int64(1<<53-1)/1000)) * time.Millisecond
+			delay := time.Duration(min(*r.wait, int64(model.MaxSafeInteger)/1000)) * time.Millisecond
 			c.delayRedirect(e.RequestID, delay)
 			return nil
 		}
@@ -239,7 +239,7 @@ func (c *capture) paused(e *fetch.EventRequestPaused) error {
 	if err != nil || h["transfer-encoding"] != "" || (!jsonMode && encoding != "" && encoding != "identity") {
 		return c.beginDownload(e, r, encoding)
 	}
-	if length > maxDocument {
+	if length > model.MaxDocumentBytes {
 		return r.contentError("CONTENT_TOO_LARGE", tooLarge.Error())
 	}
 	data, err := c.stream(e.RequestID, int(length))

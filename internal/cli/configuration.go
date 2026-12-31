@@ -83,9 +83,8 @@ func readSettings(path string) ([]byte, os.FileMode, error) {
 		return nil, 0, err
 	}
 	defer f.Close()
-	const limit = 256 << 10
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if len(data) > limit {
+	data, err := io.ReadAll(io.LimitReader(f, config.MaxConfigBytes+1))
+	if len(data) > config.MaxConfigBytes {
 		return nil, 0, invalid("Configuration exceeds 256 KiB.")
 	}
 	return data, mode, err
@@ -270,7 +269,7 @@ func editConfig(source []byte, key string, value any, remove bool) ([]byte, erro
 }
 
 func validateEdit(result []byte) ([]byte, error) {
-	if len(result) > 256<<10 {
+	if len(result) > config.MaxConfigBytes {
 		return nil, invalid("The edited configuration would exceed 256 KiB.")
 	}
 	if _, err := config.Parse(result); err != nil {

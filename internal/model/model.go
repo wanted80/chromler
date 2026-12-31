@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+const (
+	MaxRequestBytes  = 16 << 10
+	MaxSnapshotBytes = 64 << 10
+	MaxDocumentBytes = 5 << 20
+
+	// Persisted JSON timestamps and counters must round-trip through JavaScript.
+	MaxSafeInteger = 1<<53 - 1
+)
+
 type Country struct {
 	Code           string `json:"code"`
 	Name           string `json:"name"`
@@ -86,8 +95,6 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-const maxSafe = 1<<53 - 1
-
 func RetryAfter(h string) *int64 {
 	h = strings.TrimSpace(h)
 	if h == "" {
@@ -95,8 +102,8 @@ func RetryAfter(h string) *int64 {
 	}
 	if strings.Trim(h, "0123456789") == "" {
 		n, err := strconv.ParseUint(h, 10, 64)
-		d := int64(maxSafe)
-		if err == nil && n <= maxSafe/1000 {
+		d := int64(MaxSafeInteger)
+		if err == nil && n <= MaxSafeInteger/1000 {
 			d = int64(n) * 1000
 		}
 		return &d

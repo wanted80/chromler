@@ -44,7 +44,7 @@ func TestMirrorAndExhaustionSurviveRestart(t *testing.T) {
 	}
 }
 func TestRetryDelays(t *testing.T) {
-	if RetryAfter("not a date") != nil || RetryAfter("-1") != nil || *RetryAfter("999999999999999999999999999") != maxSafe {
+	if RetryAfter("not a date") != nil || RetryAfter("-1") != nil || *RetryAfter("999999999999999999999999999") != MaxSafeInteger {
 		t.Fatal("unsafe delay")
 	}
 	if d := RetryAfter(time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)); d == nil || *d < 3598000 {

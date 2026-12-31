@@ -75,7 +75,7 @@ func TestInterruptedDownload(t *testing.T) {
 	// Either the canceled event or the browser disconnect may arrive first.
 	requireCode(t, c.progress(&cdb.EventDownloadProgress{GUID: "fixture", State: "canceled"}), "CONTENT_MISMATCH")
 	requireCode(t, c.failure(context.Canceled), "CONTENT_MISMATCH")
-	requireCode(t, c.progress(&cdb.EventDownloadProgress{GUID: "fixture", ReceivedBytes: maxDocument + 1}), "CONTENT_TOO_LARGE")
+	requireCode(t, c.progress(&cdb.EventDownloadProgress{GUID: "fixture", ReceivedBytes: model.MaxDocumentBytes + 1}), "CONTENT_TOO_LARGE")
 	c.pending = &model.Error{Code: "SITE_BLOCKED"}
 	requireCode(t, c.failure(context.Canceled), "SITE_BLOCKED")
 	if err := c.progress(&cdb.EventDownloadProgress{GUID: "another", State: "completed"}); err != nil || c.direct != nil {
@@ -98,7 +98,7 @@ func TestSelectorOnImageTransfer(t *testing.T) {
 			}
 			fmt.Fprint(w, "\ufeff<title>Access Denied</title>")
 		case "/large":
-			w.Header().Set("Content-Length", fmt.Sprint(maxDocument+1))
+			w.Header().Set("Content-Length", fmt.Sprint(model.MaxDocumentBytes+1))
 			w.WriteHeader(200)
 		case "/stalled", "/chunked-stall":
 			if r.URL.Path == "/stalled" {
@@ -154,7 +154,7 @@ func TestResponseBoundaries(t *testing.T) {
 		case "/empty":
 			w.WriteHeader(204)
 		case "/oversized":
-			w.Header().Set("Content-Length", fmt.Sprint(maxDocument+1))
+			w.Header().Set("Content-Length", fmt.Sprint(model.MaxDocumentBytes+1))
 			w.WriteHeader(200)
 		case "/short":
 			w.Header().Set("Content-Length", "15")

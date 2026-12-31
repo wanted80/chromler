@@ -86,7 +86,7 @@ func (w *worker) operator(out http.ResponseWriter, r *http.Request) {
 	}
 	var cmd command
 	cmd.Role = "browser"
-	body, err := io.ReadAll(http.MaxBytesReader(out, r.Body, 16384))
+	body, err := io.ReadAll(http.MaxBytesReader(out, r.Body, model.MaxRequestBytes))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		sendError(out, problem("INVALID_COMMAND", "Command body exceeds 16 KiB", 413), nil)

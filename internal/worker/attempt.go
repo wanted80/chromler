@@ -136,23 +136,23 @@ func (w *worker) try(shutdown context.Context, j *job) (outcome, bool, string, s
 				return nil
 			},
 			Resource: func(raw string) bool {
-				o := resourceOrigin(raw)
+				o := model.CanonicalOrigin(raw)
 				return timeout.Err() == nil && o != "" && w.originFailure(o) == nil && !w.recovery.Rejected(o, ip) && !w.policy.Cooling(o)
 			},
 			OnError: func(raw string, e *model.Error) error {
-				o := resourceOrigin(raw)
+				o := model.CanonicalOrigin(raw)
 				if o == "" {
 					return problem("TARGET_NOT_ALLOWED", "Invalid resource origin", 400)
 				}
 				return save(w.policy.Record(o, e))
 			},
 			RetryAfter: func(source, dest string, d int64, main bool) error {
-				o := resourceOrigin(source)
+				o := model.CanonicalOrigin(source)
 				if o == "" {
 					return problem("TARGET_NOT_ALLOWED", "Invalid response origin", 400)
 				}
 				origins := []string{o}
-				if next := resourceOrigin(dest); next != "" && (!main || slices.Contains(req.AllowedOrigins, next)) {
+				if next := model.CanonicalOrigin(dest); next != "" && (!main || slices.Contains(req.AllowedOrigins, next)) {
 					origins = append(origins, next)
 				}
 				if main {
@@ -185,7 +185,7 @@ func (w *worker) try(shutdown context.Context, j *job) (outcome, bool, string, s
 			return err
 		}
 		progress("result-processing")
-		if len(r.Content) > 5<<20 {
+		if len(r.Content) > model.MaxDocumentBytes {
 			return problem("CONTENT_TOO_LARGE", "Response content exceeds 5 MiB", 422)
 		}
 		return ctx.Err()
@@ -206,7 +206,7 @@ func (w *worker) try(shutdown context.Context, j *job) (outcome, bool, string, s
 		if errors.Is(err, context.DeadlineExceeded) {
 			e.Retryable = true
 		}
-		if o := resourceOrigin(e.URL); slices.Contains(req.AllowedOrigins, o) && !slices.Contains(visited, o) {
+		if o := model.CanonicalOrigin(e.URL); slices.Contains(req.AllowedOrigins, o) && !slices.Contains(visited, o) {
 			visited = append(visited, o)
 		}
 	}
@@ -228,7 +228,7 @@ func (w *worker) try(shutdown context.Context, j *job) (outcome, bool, string, s
 	var blockedOrigin string
 	if e != nil && (e.Code == "UPSTREAM_HTTP_ERROR" || e.Code == "SITE_BLOCKED") && slices.Contains(req.ExtraBlockStatuses, e.UpstreamStatus) {
 		e.Code = "SITE_BLOCKED"
-		if o := resourceOrigin(e.URL); !e.Incomplete && ip != "" && rotation.Enabled && slices.Contains(req.AllowedOrigins, o) {
+		if o := model.CanonicalOrigin(e.URL); !e.Incomplete && ip != "" && rotation.Enabled && slices.Contains(req.AllowedOrigins, o) {
 			var wait int64
 			if e.RetryAfterMs != nil {
 				wait = *e.RetryAfterMs
@@ -305,8 +305,4 @@ func (w *worker) recordDenial(j *job, visited []string, origin string, delay int
 	}
 	j.waitFor(visited...)
 	return w.recovery.RecordDenial(origin)
-}
-
-func resourceOrigin(raw string) string {
-	return model.CanonicalOrigin(raw)
 }

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"sync"
 	"time"
+
+	"github.com/wanted80/chromler/internal/model"
 )
 
 // Observations exist only under an active dashboard lease. Retain the origin, never the path.
@@ -18,7 +20,7 @@ type observations struct {
 
 func (d *observations) attach() {
 	d.started = time.Now()
-	d.current = object{"url": d.origin + "/…", "phase": d.step, "attachedAt": clockMs(), "timingsMs": map[string]int64{}, "resources": map[string]int{"requested": 0, "responses": 0, "failed": 0, "pageErrors": 0, "httpErrors": 0}}
+	d.current = object{"url": d.origin + "/…", "phase": d.step, "attachedAt": d.started.UnixMilli(), "timingsMs": map[string]int64{}, "resources": map[string]int{"requested": 0, "responses": 0, "failed": 0, "pageErrors": 0, "httpErrors": 0}}
 	if d.browser != nil {
 		d.current["browser"] = d.browser
 	}
@@ -58,7 +60,7 @@ func (d *observations) observe(event string, status int, raw string) {
 		return
 	}
 	if event == "main" {
-		d.current["response"] = object{"status": status, "url": resourceOrigin(raw) + "/…"}
+		d.current["response"] = object{"status": status, "url": model.CanonicalOrigin(raw) + "/…"}
 		return
 	}
 	counts := d.current["resources"].(map[string]int)
@@ -80,7 +82,7 @@ func (d *observations) finish(code string, detail attempt) {
 			result["cfRay"] = detail.Ray
 		}
 		d.current["outcome"] = result
-		d.current["timingsMs"].(map[string]int64)["observedTotal"] = clockMs() - d.current["attachedAt"].(int64)
+		d.current["timingsMs"].(map[string]int64)["observedTotal"] = time.Now().UnixMilli() - d.current["attachedAt"].(int64)
 		d.latest = d.current
 	}
 	d.current = nil

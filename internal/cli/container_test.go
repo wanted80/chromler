@@ -33,11 +33,12 @@ func TestContainerCommands(t *testing.T) {
 	} else if err == nil {
 		t.Fatal("invented a version without a browser")
 	}
-	if _, err := streams(t, strings.Repeat("x", 17<<10), func() error { return Container([]string{"submit", "raw"}) }); err == nil {
-		t.Fatal("unbounded stdin")
+	oversized := strings.Repeat("x", 17<<10)
+	if _, err := streams(t, oversized, func() error { return Container([]string{"submit", "raw"}) }); err == nil || err.Error() != "message exceeded the size limit" {
+		t.Fatalf("oversized stdin returned %v", err)
 	}
-	if submit(make([]byte, 17<<10), false, false, io.Discard, io.Discard) == nil {
-		t.Fatal("unbounded message")
+	if err := Container([]string{"https://catalog.example/", "--expect-selector=" + oversized}); ExitCode(err) != 2 || err.Error() != "The request exceeds 16 KiB." {
+		t.Fatalf("oversized crawl arguments returned %v", err)
 	}
 	for _, args := range [][]string{nil, {"-h"}, {"--version"}, {"-v"}} {
 		out, err := streams(t, "", func() error { return Container(args) })
@@ -231,7 +232,7 @@ func TestContainerWorkerProtocol(t *testing.T) {
 	if err := submit([]byte("{}"), false, false, io.Discard, io.Discard); err == nil {
 		t.Fatal("lost worker accepted a crawl")
 	}
-	if _, _, err := readEndpoint("/healthz", 1024, 500); err == nil {
+	if _, err := readEndpoint("/healthz", 1024, 500); err == nil {
 		t.Fatal("missing worker marked healthy")
 	}
 	t.Setenv("CHROMLER_API_PORT", "bad-port")

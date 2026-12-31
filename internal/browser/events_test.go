@@ -81,11 +81,6 @@ func TestMalformedAndDeniedEvents(t *testing.T) {
 	if !c.denied[site] {
 		t.Fatal("resource limit did not guard subsequent requests")
 	}
-	for _, raw := range []string{"not-an-origin", "http://name@127.0.0.1/", "http://%zz"} {
-		if origin(raw) != "" {
-			t.Errorf("accepted origin %s", raw)
-		}
-	}
 }
 
 func TestAbortedDocumentMustMatchReplacement(t *testing.T) {
@@ -117,7 +112,7 @@ func TestDirectContentErrors(t *testing.T) {
 		t.Error("changed PNG bytes")
 	}
 	c.req.ResponseType = "json"
-	requireCode(t, c.deliver(nil, r, "", make([]byte, maxDocument+1), false), "CONTENT_TOO_LARGE")
+	requireCode(t, c.deliver(nil, r, "", make([]byte, model.MaxDocumentBytes+1), false), "CONTENT_TOO_LARGE")
 	r.result.Status = 503
 	requireCode(t, c.deliver(nil, r, "", []byte("{}"), false), "UPSTREAM_HTTP_ERROR")
 	for _, encoding := range []string{"x-chromler-gzip", "x-chromler-deflate"} {
@@ -140,7 +135,7 @@ func TestIncompleteLocalTransfers(t *testing.T) {
 				t.Fatal(err)
 			}
 		case "too-large":
-			if err := os.WriteFile(filepath.Join(dir, guid), make([]byte, maxDocument+1), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, guid), make([]byte, model.MaxDocumentBytes+1), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -302,7 +297,7 @@ func TestScannerAssetScope(t *testing.T) {
 		h := localHooks(page)
 		h.Diagnostic = true
 		var forwarded []string
-		h.Resource = func(raw string) bool { forwarded = append(forwarded, origin(raw)); return true }
+		h.Resource = func(raw string) bool { forwarded = append(forwarded, model.CanonicalOrigin(raw)); return true }
 		var command string
 		target := commandSession{reply: func(method string, _ any) error { command = method; return nil }}
 		c := newCapture(&Session{cfg: cfg}, t.Context(), target, model.Request{URL: page + "/", AllowedOrigins: origins}, h)

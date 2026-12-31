@@ -27,16 +27,16 @@ type loopbackSession struct {
 }
 
 func (s loopbackSession) Crawl(ctx context.Context, r model.Request, h model.Hooks) (model.Result, error) {
-	target := resourceOrigin(r.URL)
+	target := model.CanonicalOrigin(r.URL)
 	logical := func(raw string) string {
-		if resourceOrigin(raw) == s.site {
+		if model.CanonicalOrigin(raw) == s.site {
 			return target + strings.TrimPrefix(raw, s.site)
 		}
 		return raw
 	}
 	mapped := h
 	mapped.Navigation = func(raw string) error { return h.Navigation(logical(raw)) }
-	mapped.Resource = func(raw string) bool { return resourceOrigin(raw) == s.site && h.Resource(logical(raw)) }
+	mapped.Resource = func(raw string) bool { return model.CanonicalOrigin(raw) == s.site && h.Resource(logical(raw)) }
 	mapped.OnError = func(raw string, e *model.Error) error { return h.OnError(logical(raw), e) }
 	mapped.RetryAfter = func(src, dest string, d int64, main bool) error {
 		return h.RetryAfter(logical(src), logical(dest), d, main)

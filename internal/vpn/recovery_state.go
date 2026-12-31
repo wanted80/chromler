@@ -40,7 +40,7 @@ func validOrigin(raw string) bool {
 	return raw != "" && model.CanonicalOrigin(raw) == raw
 }
 
-func validTime(v int64) bool { return v >= 0 && v <= maxSafe }
+func validTime(v int64) bool { return v >= 0 && v <= model.MaxSafeInteger }
 
 func (s *recoveryState) decode(data []byte) bool {
 	// Require even zero-valued fields. A missing counter or deadline cannot reset a budget.

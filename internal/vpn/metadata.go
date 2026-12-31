@@ -20,8 +20,6 @@ import (
 	"github.com/wanted80/chromler/internal/model"
 )
 
-const maxSafe = 1<<53 - 1
-
 type retry struct {
 	Failures int   `json:"failures"`
 	RetryAt  int64 `json:"retryAt"`
@@ -125,15 +123,15 @@ func (m *Metadata) load() error {
 	}
 	for role, r := range m.data.Roles {
 		v := data.Roles[role]
-		if v.Failures == nil || *v.Failures < 0 || *v.Failures > maxSafe || v.RetryAt == nil || *v.RetryAt < 0 {
+		if v.Failures == nil || *v.Failures < 0 || *v.Failures > model.MaxSafeInteger || v.RetryAt == nil || *v.RetryAt < 0 {
 			return invalid
 		}
 		// Older saves can exceed Number.MAX_SAFE_INTEGER by the current Unix time.
-		r.Failures, r.RetryAt = *v.Failures, min(maxSafe, *v.RetryAt)
+		r.Failures, r.RetryAt = *v.Failures, min(model.MaxSafeInteger, *v.RetryAt)
 	}
 	for service := range m.data.Services {
 		n := data.Services[service]
-		if n == nil || *n < 0 || *n > maxSafe {
+		if n == nil || *n < 0 || *n > model.MaxSafeInteger {
 			return invalid
 		}
 		m.data.Services[service] = *n

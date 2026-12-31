@@ -103,7 +103,7 @@ func TestInterceptionCommands(t *testing.T) {
 	conn := commandSession{reply: func(method string, out any) error {
 		methods = append(methods, method)
 		if method == "IO.read" {
-			out.(*cdio.ReadResult).Data = make([]byte, maxDocument+1)
+			out.(*cdio.ReadResult).Data = make([]byte, model.MaxDocumentBytes+1)
 		}
 		return nil
 	}}

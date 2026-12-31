@@ -149,7 +149,7 @@ func timezoneName(name string) string {
 	})
 }
 
-const maxSize = 256 << 10
+const MaxConfigBytes = 256 << 10
 
 func Load(path string) (Config, error) {
 	f, err := os.Open(path)
@@ -157,7 +157,7 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	b, err := io.ReadAll(io.LimitReader(f, MaxConfigBytes+1))
 	if err != nil {
 		return Config{}, err
 	}
@@ -185,7 +185,7 @@ func readSchema(data []byte) (*rule, error) {
 
 func Parse(data []byte) (Config, error) {
 	var c Config
-	if len(data) > maxSize {
+	if len(data) > MaxConfigBytes {
 		return c, fmt.Errorf("configuration exceeds 256 KiB")
 	}
 	tree, err := hujson.Parse(bytes.Clone(data))

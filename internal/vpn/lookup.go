@@ -213,7 +213,7 @@ func (m *Metadata) verify(role string, e evidenceState, v *verification) {
 	} else {
 		var pending *model.Error
 		if errors.As(err, &pending) && pending.RetryAfterMs != nil {
-			retry.RetryAt = max(previous, min(maxSafe, now()+*pending.RetryAfterMs))
+			retry.RetryAt = max(previous, min(model.MaxSafeInteger, now()+*pending.RetryAfterMs))
 		} else {
 			retry.Failures = min(20, retry.Failures+1)
 			retry.RetryAt = max(retry.RetryAt, now()+backoff)

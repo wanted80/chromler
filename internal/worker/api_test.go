@@ -152,9 +152,6 @@ func TestInvalidInputLimits(t *testing.T) {
 			t.Fatal(url)
 		}
 	}
-	if resourceOrigin("http://LOCALHOST:80/") != "http://localhost" {
-		t.Fatal("wrong origin")
-	}
 }
 
 func TestSnapshotLeaseAndRedaction(t *testing.T) {

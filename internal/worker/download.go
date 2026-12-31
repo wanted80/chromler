@@ -20,7 +20,7 @@ func (u *updater) get(ctx context.Context, raw string) (io.ReadCloser, error) {
 	if u.policy.Err() != nil {
 		return nil, stateError()
 	}
-	origin := resourceOrigin(raw)
+	origin := model.CanonicalOrigin(raw)
 	if d := u.policy.Wait(origin); d > 0 {
 		return nil, &model.Error{Code: "SITE_COOLDOWN", Status: 429, Message: "Browser update service is cooling down", RetryAfterMs: &d}
 	}

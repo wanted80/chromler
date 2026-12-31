@@ -242,10 +242,6 @@ func (s *Session) contextID(ctx context.Context, origin string) (cdp.BrowserCont
 	return result.BrowserContextID, nil
 }
 
-func origin(raw string) string {
-	return model.CanonicalOrigin(raw)
-}
-
 // chromedp normally detaches before closing the target. Detaching can release
 // a paused redirect or script request. Close the tab while interception is
 // still active and confirm it is gone before allowing the debugger to detach.
@@ -296,7 +292,7 @@ func (s *Session) Crawl(ctx context.Context, req model.Request, hooks model.Hook
 		hooks.Phase = func(string) {}
 	}
 	hooks.Phase("browser-context")
-	id, err := s.contextID(ctx, origin(req.URL))
+	id, err := s.contextID(ctx, model.CanonicalOrigin(req.URL))
 	if err != nil {
 		_ = s.Close()
 		return model.Result{}, failed("browser-context", err)

@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf16"
 
 	"github.com/wanted80/chromler"
@@ -28,7 +27,7 @@ func publicOrigin(s string) bool {
 	return ok && len(s) <= 256 && err != nil && domain.MatchString(name) && !strings.HasSuffix(name, ".localhost")
 }
 func guard(raw string, allowed []string) (string, error) {
-	o := resourceOrigin(raw)
+	o := model.CanonicalOrigin(raw)
 	if !publicOrigin(o) || !slices.Contains(allowed, o) {
 		return "", problem("TARGET_NOT_ALLOWED", "Target or redirect origin is not in this request's allowedOrigins", 400)
 	}
@@ -236,7 +235,7 @@ func (w *worker) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 			sendError(out, problem("INVALID_REQUEST", "Use application/json", 415), nil)
 			return
 		}
-		b, err := io.ReadAll(http.MaxBytesReader(out, r.Body, 16384))
+		b, err := io.ReadAll(http.MaxBytesReader(out, r.Body, model.MaxRequestBytes))
 		if err != nil {
 			sendError(out, problem("INVALID_REQUEST", "Request body exceeds 16 KiB", 413), nil)
 			return
@@ -305,5 +304,3 @@ func (w *worker) statusAndConnection() (object, bool) {
 	}
 	return status, connected
 }
-
-func clockMs() int64 { return time.Now().UnixMilli() }

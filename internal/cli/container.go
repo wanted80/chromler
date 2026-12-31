@@ -64,7 +64,7 @@ func (paths imagePaths) execute(args []string) error {
 	}
 	switch args[0] {
 	case "inspect-config":
-		body, err := bounded(os.Stdin, 256<<10)
+		body, err := bounded(os.Stdin, config.MaxConfigBytes)
 		if err != nil {
 			return err
 		}
@@ -81,7 +81,7 @@ func (paths imagePaths) execute(args []string) error {
 		if err != nil || timeout < 1 {
 			timeout = 4000
 		}
-		_, _, err = readEndpoint("/healthz", 1<<20, timeout)
+		_, err = readEndpoint("/healthz", 1<<20, timeout)
 		return err
 	case "dashboard-data", "operator":
 		cfg, err := config.Load(paths.config)
@@ -99,7 +99,7 @@ func (paths imagePaths) execute(args []string) error {
 		if len(args) != 2 || (args[1] != "json" && args[1] != "raw") {
 			return errors.New("expected submit raw or submit json")
 		}
-		body, err := bounded(os.Stdin, 16<<10)
+		body, err := bounded(os.Stdin, model.MaxRequestBytes)
 		if err != nil {
 			return err
 		}
@@ -214,7 +214,7 @@ func requestBody(v object) ([]byte, error) {
 		return nil, err
 	}
 	b := bytes.TrimSuffix(buf.Bytes(), []byte{'\n'})
-	if len(b) > 16<<10 {
+	if len(b) > model.MaxRequestBytes {
 		return nil, input("The request exceeds 16 KiB.")
 	}
 	return b, nil
@@ -276,9 +276,6 @@ func crawlMessage(data []byte) string {
 }
 
 func submit(body []byte, envelope, container bool, out, errOut io.Writer) error {
-	if len(body) > 16<<10 {
-		return errors.New("crawl request exceeds 16 KiB")
-	}
 	port := "3000"
 	if raw := os.Getenv("CHROMLER_API_PORT"); container && raw != "" {
 		n, err := strconv.ParseUint(raw, 10, 16)
@@ -308,15 +305,15 @@ func submit(body []byte, envelope, container bool, out, errOut io.Writer) error 
 	return err
 }
 
-func readEndpoint(path string, limit int64, timeout int) (json.RawMessage, *http.Response, error) {
+func readEndpoint(path string, limit int64, timeout int) (json.RawMessage, error) {
 	data, r, err := call("3000"+path, "", nil, false, limit, time.Duration(timeout)*time.Millisecond)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if r.StatusCode != http.StatusOK || !json.Valid(data) {
-		return nil, r, errors.New("worker status unavailable")
+		return nil, errors.New("worker status unavailable")
 	}
-	return data, r, nil
+	return data, nil
 }
 
 func appliedProvider(dir string) string {
@@ -330,13 +327,13 @@ func appliedProvider(dir string) string {
 }
 
 func (paths imagePaths) dashboardData(cfg config.Config, observe bool) error {
-	status, _, err := readEndpoint("/status", 1<<20, statusTimeoutMs)
+	status, err := readEndpoint("/status", 1<<20, statusTimeoutMs)
 	if err != nil {
 		status = json.RawMessage(`{"readinessError":"Worker status endpoint unavailable"}`)
 	}
 	var observations json.RawMessage
 	if observe && cfg.Debug.Enabled {
-		observations, _, err = readEndpoint("/debug/snapshot", 64<<10, cfg.Debug.HTTPTimeoutMs)
+		observations, err = readEndpoint("/debug/snapshot", model.MaxSnapshotBytes, cfg.Debug.HTTPTimeoutMs)
 		if err != nil {
 			observations = json.RawMessage(`{"unavailable":true}`)
 		}

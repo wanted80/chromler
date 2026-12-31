@@ -17,9 +17,8 @@ import (
 	"github.com/andybalholm/brotli"
 	"github.com/chromedp/cdproto/extensions"
 	"github.com/klauspost/compress/zstd"
+	"github.com/wanted80/chromler/internal/model"
 )
-
-const maxDocument = 5 << 20
 
 var tooLarge = errors.New("response exceeds 5 MiB")
 var invalidEncoding = errors.New("invalid or incomplete compressed JSON response")
@@ -72,10 +71,10 @@ func (s *Session) installEncodingRules(ctx context.Context) (func(), error) {
 // evidence of completion or as the limit. The decoder must reach EOF to
 // check the trailer, and a gzip stream can contain multiple members.
 func limitedRead(r io.Reader, hint int) ([]byte, error) {
-	r = io.LimitReader(r, maxDocument+1)
+	r = io.LimitReader(r, model.MaxDocumentBytes+1)
 	var data []byte
 	var err error
-	if hint > 0 && hint <= maxDocument {
+	if hint > 0 && hint <= model.MaxDocumentBytes {
 		// ReadFrom needs MinRead bytes free to probe for EOF without growing.
 		buf := bytes.NewBuffer(make([]byte, 0, hint+bytes.MinRead))
 		_, err = buf.ReadFrom(r)
@@ -83,14 +82,14 @@ func limitedRead(r io.Reader, hint int) ([]byte, error) {
 	} else {
 		data, err = io.ReadAll(r)
 	}
-	if len(data) > maxDocument {
+	if len(data) > model.MaxDocumentBytes {
 		return nil, tooLarge
 	}
 	return data, err
 }
 
 func decodeJSON(data []byte, encoding string) ([]byte, error) {
-	if len(data) > maxDocument {
+	if len(data) > model.MaxDocumentBytes {
 		return nil, tooLarge
 	}
 	b := bytes.NewReader(data)

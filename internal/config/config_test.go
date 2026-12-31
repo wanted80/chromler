@@ -199,7 +199,7 @@ func TestGuideAndFileRoundTrip(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(c, again) {
 		t.Fatal("effective settings do not round-trip", err)
 	}
-	for _, value := range []string{"{", "null", "{}", strings.Repeat(" ", maxSize+1), strings.Replace(minimal, "nl", "", 1), strings.Replace(minimal, `"nl"`, `"nl","nl"`, 1), strings.Replace(minimal, `["nl"]`, "null", 1), strings.Replace(minimal, "{}", `{"exitVerification":{"expectedIps":["300.300.300.300"]}}`, 1), strings.Replace(minimal, "{}", `{"browser":{"headless":42}}`, 1)} {
+	for _, value := range []string{"{", "null", "{}", strings.Repeat(" ", MaxConfigBytes+1), strings.Replace(minimal, "nl", "", 1), strings.Replace(minimal, `"nl"`, `"nl","nl"`, 1), strings.Replace(minimal, `["nl"]`, "null", 1), strings.Replace(minimal, "{}", `{"exitVerification":{"expectedIps":["300.300.300.300"]}}`, 1), strings.Replace(minimal, "{}", `{"browser":{"headless":42}}`, 1)} {
 		if _, err := Effective([]byte(value)); err == nil {
 			t.Error("accepted invalid input")
 		}
