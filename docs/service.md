@@ -86,6 +86,11 @@ Chromium verifies completion using a temporary file in the container's private `
 Chromler removes the file after capture and supplies the verified bytes locally to the page.
 A truncated transfer returns `CONTENT_MISMATCH` and preserves any server cooldown.
 
+The browser launch timeout applies only to startup. Later navigations use the configured
+navigation and protocol timeouts, including after a browser update or rollback. A Puppeteer
+`Page.navigate` timeout is eligible for an ordinary retry within the original attempt limit
+and crawl deadline. It does not trigger VPN recovery. An observed HTTP denial takes precedence.
+
 HTTP 500, 502, 503, 504 and 522 are eligible for ordinary retries unless the response is a
 challenge or its status is in `extraBlockStatuses`. A 522 by itself does not change the VPN.
 The worker waits for the full server delay. If it exceeds `chromler.browser.maxRetryDelayMs`,
