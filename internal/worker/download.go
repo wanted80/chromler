@@ -71,7 +71,7 @@ func currentAtLeast(current, available string) bool {
 	return true
 }
 
-func (u *updater) download(parent context.Context) (installation, error) {
+func (u *updater) download(parent context.Context, result *updateResult) (installation, error) {
 	u.setPhase("downloading")
 	ctx, stop := context.WithTimeout(parent, ms(u.cfg.DownloadTimeoutMs))
 	defer stop()
@@ -97,10 +97,14 @@ func (u *updater) download(parent context.Context) (installation, error) {
 	const maxIndex = 2 << 20
 	raw, err := io.ReadAll(io.LimitReader(data, maxIndex+1))
 	if err != nil || len(raw) > maxIndex || json.Unmarshal(raw, &index) != nil {
-		return empty, errors.New("invalid Chrome version index")
+		return empty, errors.Join(errors.New("invalid Chrome version index"), err)
 	}
 	platform := map[string]string{"amd64": "linux64", "arm64": "linux-arm64"}[runtime.GOARCH]
 	version := index.Channels.Stable.Version
+	validVersion := len(version) <= 64 && versionPattern.MatchString(version)
+	if validVersion {
+		result.Version = version
+	}
 	expected := "https://storage.googleapis.com/chrome-for-testing-public/" + version + "/" + platform + "/chrome-" + platform + ".zip"
 	found := false
 	for _, d := range index.Channels.Stable.Downloads.Chrome {
@@ -108,7 +112,7 @@ func (u *updater) download(parent context.Context) (installation, error) {
 			found = true
 		}
 	}
-	if !found || platform == "" || !versionPattern.MatchString(version) {
+	if !found || platform == "" || !validVersion {
 		return empty, problem("BROWSER_UNSUPPORTED", "Stable Chrome for Testing has no supported build for this container", 409)
 	}
 	m := u.read()
@@ -159,7 +163,7 @@ func (u *updater) download(parent context.Context) (installation, error) {
 	n, err := io.Copy(f, io.LimitReader(body, 512<<20+1))
 	closeErr := f.Close()
 	if err != nil || closeErr != nil || n > 512<<20 {
-		return empty, errors.New("failed to download bounded Chrome archive")
+		return empty, errors.Join(errors.New("failed to download bounded Chrome archive"), err, closeErr)
 	}
 	if err = unpack(ctx, stage, archive); err != nil {
 		return empty, err

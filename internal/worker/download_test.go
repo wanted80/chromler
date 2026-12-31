@@ -65,14 +65,14 @@ func TestDownloadRestoresMissingStage(t *testing.T) {
 	original := u.read().Active
 	n := 0
 	u.transport = fakeChrome(t, "152.1.2.3", &n)
-	staged, err := u.download(t.Context())
+	staged, err := u.download(t.Context(), &updateResult{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = os.Remove(staged.Path); err != nil {
 		t.Fatal(err)
 	}
-	again, err := u.download(t.Context())
+	again, err := u.download(t.Context(), &updateResult{})
 	if err != nil || n != 2 || staged != again || !usable(again.Path) || u.read().Active != original {
 		t.Fatalf("repair failed: downloads=%d, candidate=%+v, err=%v", n, again, err)
 	}
@@ -101,7 +101,7 @@ func TestDownloadReclaimsInterruptedStages(t *testing.T) {
 	}
 	downloads := 0
 	u.transport = fakeChrome(t, "152.1.2.3", &downloads)
-	staged, err := u.download(t.Context())
+	staged, err := u.download(t.Context(), &updateResult{})
 	if err != nil || !usable(staged.Path) || u.read().Active.Path != u.image {
 		t.Fatalf("replacement failed: %v, %v", err, u.read())
 	}
@@ -116,7 +116,7 @@ func TestDownloadReclaimsInterruptedStages(t *testing.T) {
 }
 
 func TestDownloadRejectsPartialInput(t *testing.T) {
-	for _, name := range []string{"oversized index", "trailing index data", "missing stage", "archive collision", "interrupted archive"} {
+	for _, name := range []string{"oversized index", "trailing index data", "missing stage", "archive collision", "interrupted archive", "index timeout", "archive timeout"} {
 		t.Run(name, func(t *testing.T) {
 			u := newTestUpdater(t)
 			original := u.read().Active
@@ -133,6 +133,8 @@ func TestDownloadRejectsPartialInput(t *testing.T) {
 						response.Body = io.NopCloser(io.MultiReader(response.Body, strings.NewReader(strings.Repeat(" ", 2<<20))))
 					case "trailing index data":
 						response.Body = io.NopCloser(io.MultiReader(response.Body, strings.NewReader("{}")))
+					case "index timeout":
+						response.Body = io.NopCloser(iotest.ErrReader(context.DeadlineExceeded))
 					}
 				} else {
 					switch name {
@@ -146,6 +148,8 @@ func TestDownloadRejectsPartialInput(t *testing.T) {
 						}
 					case "interrupted archive":
 						response.Body = io.NopCloser(io.MultiReader(response.Body, iotest.ErrReader(io.ErrUnexpectedEOF)))
+					case "archive timeout":
+						response.Body = io.NopCloser(io.MultiReader(response.Body, iotest.ErrReader(context.DeadlineExceeded)))
 					}
 				}
 				return response, nil
@@ -154,7 +158,15 @@ func TestDownloadRejectsPartialInput(t *testing.T) {
 				u.root = filepath.Join(u.root, "missing")
 			}
 			_, err := u.update(t.Context(), command{Command: "update", DownloadOnly: true})
-			code(t, err, "BROWSER_UPDATE_FAILED")
+			if strings.HasSuffix(name, " timeout") {
+				code(t, err, "BROWSER_DOWNLOAD_TIMEOUT")
+				again, err := newUpdater(u.w, u.root)
+				if err != nil || again.snapshot()["lastError"] != "BROWSER_DOWNLOAD_TIMEOUT" {
+					t.Fatal("download timeout was not retained", err)
+				}
+			} else {
+				code(t, err, "BROWSER_UPDATE_FAILED")
+			}
 			files, err := filepath.Glob(filepath.Join(u.root, "staging-*"))
 			if err != nil || len(files) > 0 || u.read().Staged != nil || u.read().Active != original {
 				t.Fatalf("interrupted download left state behind: %v, %+v", files, u.read())

@@ -38,6 +38,7 @@ type updater struct {
 	policy            *model.Policy
 	mu                sync.Mutex
 	state             manifest
+	lastUpdate        *updateResult
 	firstStartPending bool
 	phase, lastError  string
 	cancel            context.CancelFunc
@@ -99,6 +100,9 @@ func newUpdater(w *worker, root string) (*updater, error) {
 		return nil, err
 	}
 	u := &updater{root: root, image: image, w: w, cfg: w.cfg.BrowserUpdates, policy: p, phase: "idle", compatible: browser.Compatible, transport: &http.Transport{DisableKeepAlives: true}}
+	if err := u.loadResult(); err != nil {
+		return nil, err
+	}
 	data, err := os.ReadFile(filepath.Join(root, "manifest.json"))
 	if os.IsNotExist(err) {
 		u.state = manifest{Version: 1, Active: installation{"image", image}}
@@ -145,13 +149,20 @@ func (u *updater) setPhase(phase string) { u.mu.Lock(); u.phase = phase; u.mu.Un
 func (u *updater) snapshot() object {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	return u.snapshotLocked()
+}
+
+func (u *updater) snapshotLocked() object {
 	var last any
 	if u.lastError != "" {
 		last = u.lastError
+	} else if u.lastUpdate != nil && u.lastUpdate.ErrorCode != "" {
+		last = u.lastUpdate.ErrorCode
 	}
 	return object{
 		"version": 1, "active": u.state.Active, "previous": u.state.Previous, "staged": u.state.Staged, "lastWindow": u.state.Window,
 		"enabled": u.cfg.Enabled, "automatic": u.cfg.Automatic, "phase": u.phase, "lastError": last,
+		"lastUpdate":   u.lastUpdate.snapshot(),
 		"onFirstStart": u.cfg.OnFirstStart, "firstStartPending": u.firstStartPending,
 		"schedule": object{"weekday": u.cfg.Weekday, "time": u.cfg.Time, "timezone": u.cfg.Timezone, "windowMs": u.cfg.WindowMs},
 	}
@@ -222,7 +233,7 @@ func (u *updater) automatic(ctx context.Context, now time.Time) {
 // Claim the window and the coordinator under the same lock. On first install
 // the presence of the manifest itself records the one-time attempt, even if
 // the download fails. Existing manifests retain their original format.
-func (u *updater) claimLocked(date string) bool {
+func (u *updater) claimLocked(date string, result *updateResult) bool {
 	next := u.state
 	if date == "" {
 		if !u.firstStartPending {
@@ -236,18 +247,22 @@ func (u *updater) claimLocked(date string) bool {
 		if !idle {
 			return false
 		}
+		result.Operation = "first-start"
 	} else {
 		if next.Window != nil && *next.Window == date {
 			return false
 		}
 		next.Window = &date
+		result.Operation = "scheduled"
 	}
 	if err := u.saveLocked(next); err != nil {
 		u.lastError = "AUTOMATIC_UPDATE_FAILED"
+		_ = u.recordLocked(*result)
 		return false
 	}
 	if u.busy() || u.w.recovery.Blocked() {
 		u.lastError = "BUSY_WINDOW_SKIPPED"
+		_ = u.recordLocked(*result)
 		return false
 	}
 	return true
@@ -266,16 +281,17 @@ func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time)
 	if !u.cfg.Enabled {
 		return nil, problem("BROWSER_UPDATES_DISABLED", "Browser updates are disabled", 409)
 	}
-	automatic := !tick.IsZero()
-	firstStart := false
+	result := updateResult{Operation: cmd.Command}
+	downloadOnly := cmd.Command == "update" && cmd.DownloadOnly
+	if downloadOnly {
+		result.Operation = "download"
+	}
 	u.mu.Lock()
-	if automatic {
-		date := window(u.cfg, tick)
-		if !u.cfg.Automatic || u.cancel != nil || !u.claimLocked(date) {
+	if !tick.IsZero() {
+		if !u.cfg.Automatic || u.cancel != nil || !u.claimLocked(window(u.cfg, tick), &result) {
 			u.mu.Unlock()
 			return nil, nil
 		}
-		firstStart = date == ""
 	} else if u.cancel != nil || u.w.recovery.Blocked() {
 		u.mu.Unlock()
 		return nil, problem("MAINTENANCE_BUSY", "Browser coordinator is busy", 409)
@@ -288,13 +304,14 @@ func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time)
 	defer func() {
 		cancel()
 		u.mu.Lock()
+		defer u.mu.Unlock()
 		u.phase = "idle"
 		u.cancel = nil
-		close(u.done)
+		defer close(u.done)
 		u.done = nil
 		if err != nil {
 			var e *model.Error
-			if !errors.As(err, &e) {
+			if !errors.As(err, &e) || !updateCode.MatchString(e.Code) {
 				e = problem("BROWSER_UPDATE_FAILED", "Browser update failed, working installation retained", 503)
 				err = e
 			}
@@ -302,14 +319,15 @@ func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time)
 				u.lastError = e.Code
 			}
 		}
-		u.mu.Unlock()
+		if saveErr := u.recordLocked(result); err == nil {
+			err = saveErr
+		}
 		if err == nil {
-			reply = u.snapshot()
+			reply = u.snapshotLocked()
 		}
 	}()
-	downloadOnly := cmd.Command == "update" && cmd.DownloadOnly
 	withinWindow := func() bool {
-		return cmd.OutsideWindow || firstStart || window(u.cfg, time.Now()) != ""
+		return cmd.OutsideWindow || result.Operation == "first-start" || window(u.cfg, time.Now()) != ""
 	}
 	if !downloadOnly && !withinWindow() {
 		return nil, problem("OUTSIDE_MAINTENANCE_WINDOW", "Use --outside-window to explicitly activate outside the maintenance window", 409)
@@ -321,8 +339,12 @@ func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time)
 			return nil, problem("NO_PREVIOUS_BROWSER", "No previous browser installation is retained", 409)
 		}
 		candidate = *previous
+		result.Version = candidate.Version
 	} else {
-		candidate, err = u.download(ctx)
+		candidate, err = u.download(ctx, &result)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, problem("BROWSER_DOWNLOAD_TIMEOUT", "The Chrome download timed out", 504)
+		}
 		if err != nil || downloadOnly {
 			return nil, err
 		}

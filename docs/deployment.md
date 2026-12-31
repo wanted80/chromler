@@ -391,9 +391,29 @@ on its first ready, idle poll. The first check can happen outside the weekly win
 Existing configurations that omit the setting keep the weekly schedule. The worker stores
 the selection and rollback copy on the `browser-installations` volume across container restarts.
 
-Use `chromler browser status` to inspect `browserVersion`, `active`, `schedule`,
-`firstStartPending`, `lastWindow` and `lastError`. The image's `--browser-version` reports
-the packaged browser. The running worker can have a newer version.
+Use `chromler browser status` to check the running `browserVersion`. The image's
+`--browser-version` reports the packaged browser. A `staged` version has been downloaded
+and may still be awaiting activation. `lastWindow` records the date the scheduler claimed,
+even if the worker was busy or activation failed.
+
+`lastUpdate` shows the last completed operation, its `finishedAt` time in Unix milliseconds
+and the target `version` when known. A failure includes an `errorCode` and a short `reason`.
+The result and `lastError` survive worker restarts. A successful operation clears `lastError`.
+Older installations show `lastUpdate: null` until the worker records its first result.
+
+On a worker without a GPU, you can leave `chromler.browser.softwareRendering` set to
+`false`. If Chrome provides no WebGL contexts, the updater checks 2D canvas rendering
+instead. Pages that require WebGL still need a working graphics backend.
+
+- `BROWSER_CANVAS_FAILED` means the candidate also failed the 2D drawing check.
+  Keep the working browser and retry with a newer release.
+- For `BROWSER_WEBGL_FAILED`, check the worker's
+  [graphics setup](docker.md#optional-linux-gpu-rendering) and
+  [rendering settings](configuration.md#automatic-worker-browser-profiles).
+- For `BROWSER_DOWNLOAD_TIMEOUT` on a slow connection, increase
+  `chromler.browserUpdates.downloadTimeoutMs` in `config.jsonc` and recreate the worker.
+  Allow enough time in the maintenance window for activation. For manual downloads,
+  keep `chromler.http.controlTimeoutMs` longer than the download deadline.
 
 Download-only stages Chrome for Testing Stable through the verified browser VPN. Activation drains
 the active crawl, parks queued requests and runs local compatibility checks before persisting the

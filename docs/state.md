@@ -14,6 +14,7 @@ verifiers.
 | `sites.json.vpn-metadata`                         | Metadata pacing and retry deadlines                                    | 1              |
 | `applied.json` in each VPN status volume          | Provider identity and country pool                                     | 2              |
 | `manifest.json` in `browser-installations`        | Active, previous and staged browser versions and last scheduled window | 1              |
+| `last-update.json` in `browser-installations`     | Last browser operation, target version, finish time and error code     | 1              |
 | `download-policy.json` in `browser-installations` | Browser download site cooldowns                                        | 2              |
 
 The site, metadata-lookup and browser-download policy files each have a sibling `.mirror` copy.

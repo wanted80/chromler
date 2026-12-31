@@ -237,7 +237,7 @@ func TestMaintenanceClaimsOnlyOneWindow(t *testing.T) {
 		again.cfg = u.cfg
 		u.w.active = false
 		again.automatic(t.Context(), time.Now())
-		if n != 1 || again.snapshot()["lastError"] != nil || again.executable() != m.Active.Path {
+		if n != 1 || again.snapshot()["lastError"] != "BUSY_WINDOW_SKIPPED" || again.executable() != m.Active.Path {
 			t.Fatal("already claimed maintenance window repeated after restart")
 		}
 	})

@@ -338,7 +338,8 @@ permission for each external origin. Missing pages and unresolved checks produce
 ## Persistent state and ownership
 
 One worker owns its policy and browser coordinator. Preserve `chromler.statePath`, its `.vpn-lookup`
-and `.vpn-metadata` and `.recovery` siblings, and the browser volume's `manifest.json` and `download-policy.json`.
+and `.vpn-metadata` and `.recovery` siblings, and the browser volume's `manifest.json`,
+`last-update.json` and `download-policy.json`.
 Writes use private temporary files, fsync and atomic rename. Unreadable state or failed policy writes
 fail closed. Moving `statePath` requires moving all persisted siblings while stopped.
 
