@@ -87,7 +87,7 @@ await test('navigation timing includes both sides of a response body read', (t) 
   const diagnostics = new CrawlDiagnostics(3000)
   t.after(() => diagnostics.release())
   diagnostics.demand()
-  diagnostics.begin('https://catalog.example/silk.jpg')
+  diagnostics.begin('https://catalog.example/photo.jpg')
   diagnostics.setPhase('navigation')
   now += 905
   diagnostics.setPhase('response-body')
