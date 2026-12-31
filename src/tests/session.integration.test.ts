@@ -6,7 +6,7 @@ import { Browser } from 'puppeteer'
 
 import { createChromlerSession } from '../chromler.ts'
 import { createWorker } from '../worker.ts'
-import { createWorkerFixtureSession, crawlFixture as crawl } from './worker-fixture.ts'
+import { createWorkerFixtureSession, crawlFixture as crawl, waitForFixtureBrowser } from './worker-fixture.ts'
 
 async function fixture(handler: RequestListener) {
   const server = createServer(handler)
@@ -21,6 +21,36 @@ async function fixture(handler: RequestListener) {
     },
   }
 }
+
+await test('browser activation keeps later navigation timeouts independent', { timeout: 15000 }, async (t) => {
+  const json = '{"items":[]}'
+  let requests = 0
+  const site = await fixture((_request, response) => {
+    requests++
+    setTimeout(() => response.writeHead(200, { 'Content-Type': 'application/json' }).end(json), 2200)
+  })
+  t.after(site.close)
+  const worker = await createWorker({
+    checkVpn: async () => ({ ip: '192.0.2.1', country: getBrowserProfileCountry('Netherlands')! }),
+    browser: { launchTimeoutMs: 2000, protocolTimeoutMs: 10000 },
+    maxNavigationAttempts: 1,
+  })
+  t.after(worker.close)
+  await waitForFixtureBrowser(worker)
+  await worker.activateBrowser(AbortSignal.timeout(5000))
+  const result = await worker.submit(
+    {
+      url: site.origin + '/slow.json',
+      allowedOrigins: new Set([site.origin]),
+      extraBlockStatuses: new Set(),
+      responseType: 'json',
+      timeoutMs: 6000,
+    },
+    new AbortController().signal,
+  )
+  assert.equal(result.content, json)
+  assert.equal(requests, 1)
+})
 
 await test('the worker replaces a browser after its page target times out', { timeout: 30000 }, async (t) => {
   let requests = 0

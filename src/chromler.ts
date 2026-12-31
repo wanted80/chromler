@@ -550,6 +550,7 @@ export function getBrowserLaunchArgs(
 async function launchBrowser(
   options: CrawlOptions,
   browserFingerprintProfile: BrowserFingerprintProfile = options.browserFingerprintProfile,
+  signal?: AbortSignal,
 ): Promise<Browser> {
   return launchChrome(
     {
@@ -559,6 +560,7 @@ async function launchBrowser(
       enableExtensions: true,
       executablePath: options.executablePath,
       headless: options.headless,
+      signal,
       timeout: options.timing.launchTimeoutMs,
       protocolTimeout: options.timing.protocolTimeoutMs,
     },
@@ -1073,10 +1075,18 @@ export async function createChromlerSession(requestOptions: CrawlRequestOptions 
   profile?: () => BrowserFingerprintProfile
 }> {
   const options = createCrawlOptions(requestOptions)
-  const browser = await launchBrowser(options)
+  // Bound startup protocol calls without shortening protocol timeouts for subsequent crawls.
+  const startup = new AbortController()
+  const timer = options.timing.launchTimeoutMs
+    ? setTimeout(() => startup.abort(new TimeoutError('Browser launch timed out')), options.timing.launchTimeoutMs)
+    : undefined
+  let startingBrowser: Browser | null = null
   try {
+    const browser = await launchBrowser(options, options.browserFingerprintProfile, startup.signal)
+    startingBrowser = browser
     const profile = await resolveRuntimeProfile(browser, options.browserFingerprintProfile, options)
     const runtime = getBrowserRuntimeInfoParts(await browser.version(), browser.process()?.spawnfile ?? null)
+    startup.signal.throwIfAborted()
     const contexts = new Map<string, BrowserContext>()
     let crawling = false
     let closing: Promise<void> | undefined
@@ -1146,8 +1156,11 @@ export async function createChromlerSession(requestOptions: CrawlRequestOptions 
       },
     }
   } catch (error) {
-    await closeBrowserQuietly(browser, options.timing.closeTimeoutMs)
-    throw error
+    const failure: unknown = startup.signal.aborted ? startup.signal.reason : error
+    await closeBrowserQuietly(startingBrowser, options.timing.closeTimeoutMs)
+    throw failure
+  } finally {
+    clearTimeout(timer)
   }
 }
 

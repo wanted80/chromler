@@ -813,7 +813,7 @@ for (const scenario of ['readiness', 'pre-navigation', 'persistent failure', 'cr
       assert.ok(f.worker.browserStatus().ready)
       drops = scenario === 'persistent failure' ? 4 : scenario === 'crawl deadline' ? 2 : 1
     }
-    const url = 'https://fixture.test/form?club=27'
+    const url = 'https://fixture.test/catalog?item=27'
     const pending = f.request('/crawl', job(url))
     for (let i = 0; i < 100 && !f.worker.isBusy(); i++) await delay(5)
     release()

@@ -4,7 +4,15 @@ import { ProtocolError } from 'puppeteer'
 
 import { canRetry, CrawlHttpError, MAX_RETRY_DELAY_MS, navigationFailure, parseRetryAfter } from '../navigation.ts'
 
-await test('an expired interception during abort preserves a pending HTTP denial', () => {
+await test('only the Page.navigate protocol timeout is eligible for a navigation retry', () => {
+  const timeout = new ProtocolError('Page.navigate timed out.')
+  assert.equal(canRetry(timeout), true)
+  assert.equal(canRetry(new Error(timeout.message)), false)
+  assert.equal(canRetry(new ProtocolError('Runtime.evaluate timed out.')), false)
+  assert.equal(canRetry(new ProtocolError('Protocol error (Page.navigate): Target closed.')), false)
+})
+
+await test('a navigation timeout or expired interception preserves a pending HTTP denial', () => {
   const denial = new CrawlHttpError(
     {
       status: () => 401,
@@ -16,6 +24,9 @@ await test('an expired interception during abort preserves a pending HTTP denial
   )
   const expired = new ProtocolError('Protocol error (Fetch.failRequest): Invalid InterceptionId.')
   const unrelated = new ProtocolError('Protocol error (Fetch.fulfillRequest): Invalid InterceptionId.')
+  const timeout = new ProtocolError('Page.navigate timed out.')
+  assert.equal(navigationFailure(timeout, denial), denial)
+  assert.equal(canRetry(navigationFailure(timeout, denial)), false)
   assert.equal(navigationFailure(expired, denial), denial)
   assert.equal(navigationFailure(expired), expired)
   assert.equal(navigationFailure(unrelated, denial), unrelated)

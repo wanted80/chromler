@@ -212,6 +212,14 @@ function readJson(request: IncomingMessage): Promise<unknown> {
   })
 }
 
+function sessionTiming(browser: WorkerOptions['browser'], remainingMs: number) {
+  // Puppeteer keeps protocolTimeout for the entire connection. Only startup inherits this deadline.
+  return {
+    ...browser,
+    launchTimeoutMs: Math.min(browser?.launchTimeoutMs ?? browserTimingDefaults.launchTimeoutMs, remainingMs),
+  }
+}
+
 export async function createWorker(options: WorkerOptions) {
   const timing = { ...requestDefaults, ...options }
   const httpTiming = { ...httpTimingDefaults, ...options.http }
@@ -316,17 +324,7 @@ export async function createWorker(options: WorkerOptions) {
         softwareRendering: options.browser?.softwareRendering,
         locale: profile.native ? profile.locale : undefined,
         timezone: profile.native ? profile.timezoneId : undefined,
-        timing: {
-          ...options.browser,
-          launchTimeoutMs: Math.min(
-            options.browser?.launchTimeoutMs ?? browserTimingDefaults.launchTimeoutMs,
-            remainingMs,
-          ),
-          protocolTimeoutMs: Math.min(
-            options.browser?.protocolTimeoutMs ?? browserTimingDefaults.protocolTimeoutMs,
-            remainingMs,
-          ),
-        },
+        timing: sessionTiming(options.browser, remainingMs),
       }))
   const recycle = async () => {
     await startingSession?.catch(() => undefined)
@@ -1267,11 +1265,7 @@ async function main(): Promise<void> {
         locale: profile.native ? profile.locale : undefined,
         timezone: profile.native ? profile.timezoneId : undefined,
         executablePath: selectedExecutable,
-        timing: {
-          ...browser,
-          launchTimeoutMs: Math.min(browser.launchTimeoutMs, remainingMs),
-          protocolTimeoutMs: Math.min(browser.protocolTimeoutMs, remainingMs),
-        },
+        timing: sessionTiming(browser, remainingMs),
         blockedResourceTypes: browser.blockedResourceTypes,
         networkIdleTimeoutMs: browser.networkIdleTimeoutMs,
         maxContexts: browser.maxContexts,

@@ -54,6 +54,7 @@ export function canRetry(error: unknown, maxRetryDelayMs = MAX_RETRY_DELAY_MS): 
 
   return (
     error instanceof TimeoutError ||
+    (error instanceof ProtocolError && error.message.startsWith('Page.navigate timed out.')) ||
     (error instanceof DOMException && error.name === 'TimeoutError') ||
     (error instanceof Error && /net::ERR_(CONNECTION_(RESET|CLOSED)|TIMED_OUT|NETWORK_CHANGED)\b/.test(error.message))
   )

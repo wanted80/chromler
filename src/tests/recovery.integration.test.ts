@@ -306,6 +306,46 @@ await test(
   },
 )
 
+await test('a Page.navigate timeout retries the original URL after a redirect', { timeout: 15000 }, async (t) => {
+  const original = '/catalog?item=27'
+  const requests: string[] = []
+  let reselections = 0
+  const f = await fixture(
+    t,
+    (request, response) => {
+      requests.push(request.url!)
+      if (request.url === original) {
+        response.writeHead(302, { Location: '/slow.json', 'Cache-Control': 'no-store' }).end()
+      } else if (requests.length > 2) {
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end('{"ok":true}')
+      }
+    },
+    {
+      navigationTimeoutMs: 4000,
+      maxNavigationAttempts: 2,
+      browser: { protocolTimeoutMs: 1000, retryDelayMs: 10 },
+      reconnect: async () => {
+        reselections++
+      },
+    },
+  )
+  await waitForFixtureBrowser(f.worker)
+  const response = await f.request(original, undefined, [])
+  const body = (await response.json()) as { content: string }
+  assert.equal(response.status, 200, JSON.stringify(body))
+  assert.match(body.content, /"ok":true/)
+  assert.deepEqual(requests, [original, '/slow.json', original, '/slow.json'])
+  assert.equal(reselections, 0)
+  assert.equal(f.profiles.length, 1)
+  const { lastSuccessfulCrawl } = (await (await f.status()).json()) as {
+    lastSuccessfulCrawl: { failedAttempts: { elapsedMs: number; phase: string }[] }
+  }
+  assert.equal(lastSuccessfulCrawl.failedAttempts.length, 1)
+  const [failed] = lastSuccessfulCrawl.failedAttempts
+  assert.equal(failed.phase, 'navigation')
+  assert.ok(failed.elapsedMs >= 950 && failed.elapsedMs < 4000)
+})
+
 await test(
   'failed attempt history distinguishes navigation and a stalled response body',
   { timeout: 12000 },
