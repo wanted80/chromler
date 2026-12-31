@@ -51,6 +51,14 @@ func selectProfile(system string, c model.Country) (profile, error) {
 	return profile{}, errors.New("unknown automatic browser profile")
 }
 
+// Chromium reports architecture and bitness as separate client hints.
+func nativeArchitecture(goarch string) string {
+	if goarch == "arm64" {
+		return "arm"
+	}
+	return "x86"
+}
+
 // Native mode reports the local Chromium build's actual graphics driver and OS.
 func (p *profile) native(ctx context.Context) error {
 	actual, err := chromedp.Run(ctx, chromedp.Evaluate[map[string]string](`(()=>{
@@ -62,10 +70,7 @@ func (p *profile) native(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	arch := "x86"
-	if runtime.GOARCH == "arm64" {
-		arch = "arm"
-	}
+	arch := nativeArchitecture(runtime.GOARCH)
 	p.NavigatorPlatform = actual["platform"]
 	_, token, _ := strings.Cut(actual["ua"], "(")
 	token, _, _ = strings.Cut(token, ")")

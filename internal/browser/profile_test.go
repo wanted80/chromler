@@ -17,6 +17,14 @@ import (
 	"github.com/wanted80/chromler/internal/model"
 )
 
+func TestNativeArchitecture(t *testing.T) {
+	for goarch, want := range map[string]string{"amd64": "x86", "arm64": "arm"} {
+		if got := nativeArchitecture(goarch); got != want {
+			t.Errorf("nativeArchitecture(%q) = %q, want %q", goarch, got, want)
+		}
+	}
+}
+
 func TestInitialWindowDimensions(t *testing.T) {
 	s := fixtureSession(t)
 	// Execute the embedded script in a private blank tab with a synthetic
