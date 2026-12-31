@@ -21,6 +21,7 @@ type Policy struct {
 	mu                       sync.Mutex
 	sites                    map[string]Site
 	path                     string
+	encoded                  bytes.Buffer
 	spacing, rate, challenge int64
 	failure                  error
 }
@@ -195,15 +196,27 @@ func (p *Policy) save(now int64) error {
 			delete(p.sites, key)
 		}
 	}
-	if p.path != "" {
-		for _, file := range []string{p.path + ".mirror", p.path} {
-			if err := WriteAtomic(file, map[string]any{"version": 2, "sites": p.sites}); err != nil {
-				p.failure = err
-				return err
-			}
-		}
+	if p.path == "" {
+		return nil
 	}
-	return nil
+	// Encode once under the policy lock. Commit the mirror before replacing
+	// the primary so a failed second write still preserves the new deadlines.
+	p.encoded.Reset()
+	p.failure = json.NewEncoder(&p.encoded).Encode(map[string]any{"version": 2, "sites": p.sites})
+	for _, path := range []string{p.path + ".mirror", p.path} {
+		if p.failure != nil {
+			break
+		}
+		p.failure = writeAtomic(path, func(f *os.File) error {
+			_, err := f.Write(p.encoded.Bytes())
+			return err
+		})
+	}
+	// Avoid holding a large buffer for the lifetime of the worker.
+	if p.encoded.Cap() > 64<<10 {
+		p.encoded = bytes.Buffer{}
+	}
+	return p.failure
 }
 
 func (p *Policy) Cooling(origin string) bool {

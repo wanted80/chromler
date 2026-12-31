@@ -117,6 +117,12 @@ func RetryAfter(h string) *int64 {
 
 // WriteAtomic persists a complete JSON document before replacing the previous revision.
 func WriteAtomic(path string, value any) error {
+	return writeAtomic(path, func(f *os.File) error {
+		return json.NewEncoder(f).Encode(value)
+	})
+}
+
+func writeAtomic(path string, write func(*os.File) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -126,7 +132,7 @@ func WriteAtomic(path string, value any) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(value)
+	err = write(f)
 	if err == nil {
 		err = f.Sync()
 	}

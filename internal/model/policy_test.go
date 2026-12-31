@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"fmt"
 	"net/http"
 	"os"
@@ -8,6 +9,89 @@ import (
 	"testing"
 	"time"
 )
+
+func BenchmarkPolicySave(b *testing.B) {
+	for _, n := range []int{1, 100} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			p, err := NewPolicy(filepath.Join(b.TempDir(), "sites.json"), 0, 60000, 60000)
+			if err != nil {
+				b.Fatal(err)
+			}
+			origins := make([]string, n)
+			for i := range origins {
+				origins[i] = fmt.Sprintf("https://site%d.example", i)
+			}
+			if err := p.Cooldown(origins, 3600000, "fixture"); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := p.Cooldown(origins[:1], 3600000, "fixture"); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestPolicyCopiesSurviveFailedPrimaryWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sites.json")
+	p, err := NewPolicy(path, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Force the rename of the primary file to fail after the mirror commits.
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const origin = "https://catalog.example"
+	err = p.Cooldown([]string{origin}, 60000, "server-cooldown")
+	if err == nil || p.Err() != err || p.Record(origin, nil) != err {
+		t.Fatal("a failed primary write must stop further jobs")
+	}
+	sites, _ := p.Snapshot(1)
+	want := fmt.Sprintf(`{"sites":{"%s":{"retryAt":%d,"nextAt":0,"reason":"server-cooldown"}},"version":2}`+"\n", origin, sites[origin].RetryAt)
+	mirror, err := os.ReadFile(path + ".mirror")
+	if err != nil || string(mirror) != want {
+		t.Fatal("mirror did not persist the version 2 state", err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := NewPolicy(path, 0, 0, 0)
+	if err != nil || !restored.Cooling(origin) {
+		t.Fatal("missing cooldown after restart", err)
+	}
+	primary, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(primary, mirror) {
+		t.Fatal("restored primary differs from the mirror", err)
+	}
+}
+
+func TestLargePolicySave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sites.json")
+	p, err := NewPolicy(path, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origins := make([]string, 1000)
+	for i := range origins {
+		origins[i] = fmt.Sprintf("https://site%d.example", i)
+	}
+	if err := p.Cooldown(origins, 60000, "server-cooldown"); err != nil {
+		t.Fatal(err)
+	}
+	if p.encoded.Cap() > 64<<10 {
+		t.Fatal("large serialization buffer retained")
+	}
+	restored, err := NewPolicy(path, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, count := restored.Snapshot(1); count != len(origins) {
+		t.Fatal("large policy was truncated", count)
+	}
+}
 
 func TestMirrorAndExhaustionSurviveRestart(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "state", "sites.json")
