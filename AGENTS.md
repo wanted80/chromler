@@ -10,6 +10,13 @@
 - Keep changes focused. Use the pinned Go toolchain and verified go.mod and go.sum in Docker. Run the build, vet, formatting checks and relevant tests before handing off changes.
 - Preserve unrelated user changes. Do not commit, push, or publish packages/images unless requested.
 
+## Simplicity and optimization
+
+- Prefer straightforward, idiomatic Go. Reuse existing code and standard library features. Introduce a helper or abstraction only when it makes the calling code easier to understand or keeps a shared rule consistent.
+- During ports and refactors, remove dead code and redundant work in the affected paths. Consolidate duplicated logic when it represents the same behavior. Keep unrelated cases separate even if they look similar.
+- Accept extra complexity for performance only when representative benchmarks or profiles show a meaningful improvement over the simpler implementation. Keep the simpler version when the gain is small or uncertain.
+- Preserve observable behavior during cleanup. Verify affected paths with focused tests, including error handling and cancellation where relevant.
+
 ## Go skill
 
 - Read and follow the [Go development skill](.agents/skills/golang/SKILL.md) when writing, porting or reviewing Go for the CLI or container services.
