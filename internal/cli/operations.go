@@ -113,13 +113,6 @@ func service(role string) string {
 	return "vpn"
 }
 
-func setupService(role string) string {
-	if role == "http" {
-		return "http-vpn-config"
-	}
-	return "browser-vpn-config"
-}
-
 func (s services) up(replace bool, names ...string) error {
 	mode := "--no-recreate"
 	if replace {
@@ -178,9 +171,9 @@ func (s services) validate() error {
 	case !s.browser && !s.http:
 		name = "vpn-release"
 	case !s.http:
-		name = setupService("browser")
+		name = "browser-vpn-config"
 	case !s.browser:
-		name = setupService("http")
+		name = "http-vpn-config"
 	}
 	return s.setup(name, "validate")
 }
@@ -196,27 +189,28 @@ func (d deployment) stop(group string) error {
 	}
 }
 
-func (s services) apply(role string, validate bool) error {
-	enabled := s.browser
+func (s services) enabled(role string) bool {
 	if role == "http" {
-		enabled = s.http
+		return s.http
 	}
+	return s.browser
+}
+
+func (s services) apply(role string, validate bool) error {
+	enabled := s.enabled(role)
+	name, action := role+"-vpn-config", role
 	if !enabled {
-		if err := s.setup("vpn-release", "validate-disable-"+role); err != nil {
-			return err
-		}
-	} else if validate {
-		if err := s.setup(setupService(role), "validate-"+role); err != nil {
+		name, action = "vpn-release", "disable-"+role
+	}
+	if validate || !enabled {
+		if err := s.setup(name, "validate-"+action); err != nil {
 			return err
 		}
 	}
 	if err := s.stop(role); err != nil {
 		return err
 	}
-	if !enabled {
-		return s.setup("vpn-release", "disable-"+role)
-	}
-	if err := s.setup(setupService(role), role); err != nil {
+	if err := s.setup(name, action); err != nil || !enabled {
 		return err
 	}
 	return s.waitAndCheck(role, true)
@@ -234,19 +228,55 @@ func (s services) waitAndCheck(role string, replace bool) error {
 	return s.check(role)
 }
 
+// Release disabled reservations first so an enabled pool can take those countries.
+func (s services) applyOrder() []string {
+	if !s.http {
+		return []string{"http", "browser"}
+	}
+	return []string{"browser", "http"}
+}
+
 func (s services) applyAll() error {
-	// Release disabled reservations first, so an enabled pool can take those countries.
 	if err := s.validate(); err != nil {
 		return err
 	}
-	first, second := "browser", "http"
-	if !s.http {
-		first, second = second, first
+	for _, role := range s.applyOrder() {
+		if err := s.apply(role, false); err != nil {
+			return err
+		}
 	}
-	if err := s.apply(first, false); err != nil {
-		return err
+	return nil
+}
+
+func (s services) preview(group string) error {
+	workerOnly := group == "debug" || group == "chromler"
+	if workerOnly && !s.browser {
+		return invalid("The browser VPN is disabled.")
 	}
-	return s.apply(second, false)
+	fmt.Println("Dry run. No services will change. Credentials and connectivity have not been checked.")
+	if group != "http" {
+		fmt.Println("Applying this change interrupts open worker requests.")
+	}
+	if workerOnly {
+		fmt.Println("Check vpn health, recreate worker and verify the browser VPN.")
+		return nil
+	}
+	roles := s.applyOrder()
+	if group != "all" {
+		roles = []string{group}
+	}
+	for _, role := range roles {
+		names := service(role)
+		if role == "browser" {
+			names += " and worker"
+		}
+		if s.enabled(role) {
+			fmt.Printf("Recreate %s and verify the %s VPN.\n", names, role)
+		} else {
+			fmt.Printf("Stop %s and release the %s VPN country pool.\n", names, role)
+		}
+	}
+	return nil
 }
 
 func (s services) restart(role string) error {
@@ -366,6 +396,9 @@ func (d deployment) operate(p project, o options) error {
 	case "swap-pools":
 		return s.swap()
 	case "start", "apply":
+		if o.dryRun {
+			return s.preview(o.group)
+		}
 		switch o.group {
 		case "browser", "http":
 			return s.apply(o.group, true)

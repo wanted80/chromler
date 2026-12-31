@@ -27,7 +27,7 @@ Usage: chromler [--dir DIRECTORY] COMMAND [OPTIONS]
   uninstall              Remove launcher and services, keeping your data
   config [ACTION]        Inspect or edit the JSONC configuration
   start                  Apply the configuration and verify the VPNs
-  apply [GROUP]          Apply all, browser, http, debug or chromler settings
+  apply [GROUP]          Apply settings or preview changes with --dry-run
   validate               Check configuration and credentials offline
   check [ROLE]           Verify the browser or http VPN
   crawl URL              Submit a request through the running worker
@@ -65,7 +65,7 @@ type options struct {
 	dir, cmd, group                                               string
 	args                                                          []string
 	yes, orphans, prune, all, force, outside, effective, envelope bool
-	staged                                                        bool
+	dryRun, staged                                                bool
 	hours                                                         uint64
 	since                                                         string
 	request                                                       []byte
@@ -157,6 +157,7 @@ flags:
 		f.BoolVar(&o.staged, "staged", false, "Test the downloaded browser with check, without activating it")
 		f.BoolVar(&o.outside, "outside-window", false, "Allow update or rollback outside the maintenance window")
 	case "apply":
+		f.BoolVar(&o.dryRun, "dry-run", false, "Preview service changes without applying them")
 		choices = []string{"all", "browser", "http", "chromler", "debug"}
 	case "stop":
 		choices = []string{"all", "browser", "http"}
@@ -313,7 +314,7 @@ func Run(args []string) error {
 	if err := d.requireFiles(); err != nil {
 		return err
 	}
-	if !slices.Contains([]string{"logs", "crawl", "outdated"}, o.cmd) {
+	if !o.dryRun && !slices.Contains([]string{"logs", "crawl", "outdated"}, o.cmd) {
 		lock, err := d.lock()
 		if err != nil {
 			return err
@@ -324,6 +325,9 @@ func Run(args []string) error {
 	switch o.cmd {
 	case "start", "apply", "validate", "check", "restart", "swap-pools":
 		mode = reserve
+		if o.dryRun {
+			mode = previewReservation
+		}
 	case "down":
 		mode = preserve
 	}

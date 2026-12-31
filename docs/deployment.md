@@ -224,13 +224,20 @@ document. Add `--json` for the worker's structured result.
 
 ## Everyday configuration changes
 
-Edit `config.jsonc`, validate, then apply the affected group:
+After editing `config.jsonc`, preview the affected group.
+For example, after changing a browser timeout, run
 
 ```sh
+chromler apply chromler --dry-run
 chromler validate
 chromler apply chromler
 chromler check browser
 ```
+
+`apply --dry-run` previews the full deployment. Add a group to limit the preview.
+It checks the configuration and deployment ownership without changing containers or
+reserving volumes. Use `validate` to check credentials before applying. An apply
+recreates the selected services even if their settings already match.
 
 | Change                                                                | Apply command             |
 | --------------------------------------------------------------------- | ------------------------- |

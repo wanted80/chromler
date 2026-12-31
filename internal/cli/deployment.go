@@ -302,6 +302,7 @@ type ownership int
 
 const (
 	checkOwner ownership = iota
+	previewReservation
 	reserve
 	preserve
 	ownerProject     = "io.chromler.owner.project"

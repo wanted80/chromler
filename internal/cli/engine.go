@@ -138,7 +138,7 @@ func reserveState(ctx context.Context, api *client.Client, project, dir string, 
 	if len(list.Items) > 0 && !hasContainers {
 		return invalid("Retained Compose volumes have no recorded owner. Verify their project and original directory before managing this deployment.")
 	}
-	if len(list.Items) == 0 && mode == preserve {
+	if mode == previewReservation || (len(list.Items) == 0 && mode == preserve) {
 		return nil
 	}
 	// The daemon can return an existing volume with the requested name.
