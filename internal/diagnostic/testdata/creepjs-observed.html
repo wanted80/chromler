@@ -1,0 +1,79 @@
+<!-- Synthetic values. One template per page, mirroring the 54 observed row labels and outcomes. -->
+<template id="dashboard">
+<div class="fingerprint-header"><div class="ellipsis-all">FP ID: a001</div></div>
+<div id="fuzzy-fingerprint"><span class="fuzzy-fp">Fuzzy: b002</span></div>
+<div class="relative col-six"><strong>Headless</strong><div>chromium: true</div><div>rating:</div><span class="aside-note">12 ms</span></div>
+<div class="relative col-six"><strong>Resistance</strong><div>privacy: unknown</div><div>security: unknown</div><div>mode: unknown</div><div>extension: unknown</div></div>
+<div class="relative col-six"><strong>WebGL</strong><div>images: sample</div><div>pixels: sample</div><div>summary:</div><span class="aside-note">8 ms</span></div>
+<div class="relative col-six"><strong>Status</strong><div>network:</div></div>
+<div class="relative col-six"><strong>Timezone</strong><div>zone: Europe/Brussels</div></div>
+<div class="relative col-six"><strong>Intl</strong><div>locale: nl-BE</div></div>
+</template>
+
+<template id="workers">
+<h2>Window compared to WorkerGlobalScope</h2>
+<div class="flex-grid relative">
+  <div><strong>Window</strong><div>langs: nl-BE</div></div>
+  <div><strong>Dedicated</strong><div class="worker"><div>langs: nl-BE</div></div></div>
+  <div><strong>Shared</strong><div class="worker"><div>langs: nl-BE</div></div></div>
+  <div><strong>Service</strong><div class="worker"><div>langs: nl-BE</div></div></div>
+</div>
+</template>
+
+<template id="iframes">
+<table><tbody><tr><td>frame</td><td>example</td></tr></tbody></table>
+<div class="test-output"><span class="fail">✖ failed</span></div>
+</template>
+
+<template id="fonts">
+<div class="col-six relative"><strong>FontFaceSet</strong><div class="relative">metric: sample</div></div>
+<div class="col-six relative"><strong>FontFace</strong><div class="relative">metric: sample</div></div>
+<div class="col-six relative"><strong>TextMetrics</strong><div class="relative">metric: sample</div></div>
+<div class="col-six relative"><strong>TextMetricsOffscreen</strong><div class="relative">metric: sample</div></div>
+<div class="col-six relative"><strong>SVGRect</strong><div class="relative">metric: sample</div></div>
+<div class="col-six relative"><strong>DOMRect</strong><div class="relative">metric: sample</div></div>
+<div class="col-six relative"><strong>Pixels</strong><div class="relative">metric: sample</div></div>
+<div class="col-six relative"><strong>Lengths</strong><div class="relative">metric: sample</div></div>
+</template>
+
+<template id="timezone">
+<div><span class="pass">✔</span>system health: sample</div>
+<div><span class="pass">✔</span>date: sample</div>
+<div><span class="pass">✔</span>time: sample</div>
+<div><span class="pass">✔</span>zone: sample</div>
+<div><span class="pass">✔</span>reported offset: sample</div>
+<div><span class="pass">✔</span>computed offset: sample</div>
+<div><span class="pass">✔</span>reported location: sample</div>
+<div><span class="pass">✔</span>computed location: sample</div>
+<div><span class="pass">✔</span>now epoch time: sample</div>
+<div><span class="pass">✔</span>utc ISO time: sample</div>
+<div><span class="pass">✔</span>reduced timer precision: unknown</div>
+</template>
+
+<template id="window">
+<div>reported user agent: example</div><div>Our guess: <span class="block-text">example</span></div>
+</template>
+
+<template id="screen">
+<div class="col-six relative">
+  <div>@media search: sample</div>
+  <div>matchMedia search: sample</div>
+  <div>@media device: sample</div>
+  <div>device-aspect-ratio: sample</div>
+  <div>aspect-ratio: sample</div>
+  <div>screen: sample</div>
+  <div>avail: sample</div>
+  <div>client: sample</div>
+  <div>inner: sample</div>
+  <div>outer: sample</div>
+  <div>@media viewport: sample</div>
+  <div>dom rect viewport: sample</div>
+  <div>visualViewport: sample</div>
+  <div>colorDepth: sample</div>
+  <div>pixelDepth: sample</div>
+  <div>devicePixelRatio: sample</div>
+  <div>orientation type: sample</div>
+  <div>@media orientation: sample</div>
+  <div>@media display-mode: sample</div>
+</div>
+</template>
