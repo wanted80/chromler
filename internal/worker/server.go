@@ -143,6 +143,8 @@ func (w *worker) dispatch(ctx context.Context, cmd command) (object, error) {
 		return reply, nil
 	case "check-vpn":
 		return w.metadata.CheckWithWait(ctx, cmd.Role, cmd.WaitMs)
+	case "runtime-config":
+		return object{"chromler": w.cfg, "debug": w.debug, "httpStatus": w.httpStatus}, nil
 	case "update", "rollback", "check-staged":
 		return w.updates.update(ctx, cmd)
 	case "creepjs", "sannysoft":

@@ -93,6 +93,11 @@ case "$1" in
         if test -f "$FIXTURE/worker-running"; then echo worker-container; fi ;;
       *'ps -q vpn'|*'ps -q http-vpn')
         if test -f "$FIXTURE/vpn-running"; then echo vpn-container; fi ;;
+      *'exec -T worker /usr/local/bin/chromler operator runtime-config') cat "$FIXTURE/runtime-config" ;;
+      *'exec -T vpn sh -ec tr '*SERVER_COUNTRIES*|*'exec -T http-vpn sh -ec tr '*SERVER_COUNTRIES*)
+        # Run the same filter against the fixture's environment and applied state.
+        script=$(printf '%s' "${15}" | sed 's|/proc/1/environ|/dev/stdin|;s|/run/vpn-status/applied.json|"$2"|')
+        sh -ec "$script" sh "${17}" "$FIXTURE/${12}-applied.json" < "$FIXTURE/${12}-settings" ;;
       *'exec -T vpn sh -ec '*|*'exec -T http-vpn sh -ec '*)
         test ! -f "$FIXTURE/settings-missing" ;;
       *'down --remove-orphans') test ! -f "$FIXTURE/down-fails" ;;

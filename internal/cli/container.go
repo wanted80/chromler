@@ -319,7 +319,7 @@ func readEndpoint(path string, limit int64, timeout int) (json.RawMessage, error
 func appliedProvider(dir string) string {
 	data, err := os.ReadFile(dir + "/applied.json")
 	if err == nil {
-		if provider, err := vpn.AppliedProvider(data); err == nil {
+		if provider, _, err := vpn.AppliedPool(data); err == nil {
 			return provider
 		}
 	}
@@ -353,7 +353,7 @@ func (paths imagePaths) dashboardData(cfg config.Config, observe bool) error {
 }
 
 func operator(cfg config.Config, args []string) error {
-	if len(args) == 0 || !slices.Contains([]string{"check-vpn", "status", "update", "rollback", "check-staged", "creepjs", "sannysoft"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{"check-vpn", "status", "update", "rollback", "check-staged", "runtime-config", "creepjs", "sannysoft"}, args[0]) {
 		return errors.New("unknown operator command")
 	}
 	command := object{"command": args[0]}

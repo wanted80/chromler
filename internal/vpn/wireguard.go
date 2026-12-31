@@ -27,10 +27,10 @@ type applied struct {
 
 var validHash = regexp.MustCompile("^[0-9a-f]{64}$")
 
-// AppliedProvider exposes a provider name only from a valid applied record.
-func AppliedProvider(data []byte) (string, error) {
+// AppliedPool exposes the provider and countries of a validated record without its identity.
+func AppliedPool(data []byte) (string, []string, error) {
 	a, err := parseApplied(data)
-	return a.Provider, err
+	return a.Provider, a.Countries, err
 }
 
 func parseApplied(data []byte) (applied, error) {
@@ -47,25 +47,31 @@ func parseApplied(data []byte) (applied, error) {
 	return a, nil
 }
 
+// CountrySet matches aliases and country codes across configured and applied pools.
+func CountrySet(countries []string) map[string]bool {
+	set := make(map[string]bool, len(countries))
+	for _, country := range countries {
+		if c, ok := config.HTTPCountry(country); ok {
+			set[c.Code] = true
+		} else {
+			set[strings.ToLower(strings.TrimSpace(country))] = true
+		}
+	}
+	return set
+}
+
 func independent(a, b applied) error {
 	if a.Provider != b.Provider || a.Identity != b.Identity {
 		return nil
-	}
-	normalize := func(country string) string {
-		if c, ok := config.HTTPCountry(country); ok {
-			return c.Code
-		}
-		return strings.ToLower(strings.TrimSpace(country))
 	}
 	err := errors.New("shared WireGuard identity requires explicit non-overlapping countries; stop both VPNs before swapping pools")
 	if len(a.Countries) == 0 || len(b.Countries) == 0 {
 		return err
 	}
-	for _, x := range a.Countries {
-		for _, y := range b.Countries {
-			if normalize(x) == normalize(y) {
-				return err
-			}
+	first := CountrySet(a.Countries)
+	for country := range CountrySet(b.Countries) {
+		if first[country] {
+			return err
 		}
 	}
 	return nil

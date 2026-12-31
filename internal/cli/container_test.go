@@ -349,7 +349,7 @@ func TestOperatorCommandErrorsAndControls(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(socket) }()
 	defer func() { server.Close(); <-done }()
-	for _, name := range []string{"check-staged"} {
+	for _, name := range []string{"check-staged", "runtime-config"} {
 		check(t, operator(cfg, []string{name}))
 		if data := <-requests; data["command"] != name || len(data) != 1 {
 			t.Fatal("unexpected preview options", data)

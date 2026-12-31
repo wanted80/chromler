@@ -39,13 +39,14 @@ type recovery interface {
 }
 
 type worker struct {
-	cfg      config.Chromler
-	debug    config.Debug
-	metadata metadata
-	policy   *model.Policy
-	recovery recovery
-	launch   func(context.Context, config.Browser, model.Country) (session, error)
-	updates  *updater
+	cfg        config.Chromler
+	debug      config.Debug
+	httpStatus config.HTTPStatus
+	metadata   metadata
+	policy     *model.Policy
+	recovery   recovery
+	launch     func(context.Context, config.Browser, model.Country) (session, error)
+	updates    *updater
 	// One owner at a time for browser operations, including activation and recovery.
 	slot                            chan struct{}
 	wake                            chan struct{}
@@ -115,7 +116,7 @@ func failure(err error) *model.Error {
 }
 
 func newWorker(cfg config.Config, p *model.Policy, m metadata) *worker {
-	return &worker{cfg: cfg.Chromler, debug: cfg.Debug, metadata: m, policy: p, slot: make(chan struct{}, 1), wake: make(chan struct{}, 1), readiness: "STARTING"}
+	return &worker{cfg: cfg.Chromler, debug: cfg.Debug, httpStatus: cfg.HTTPStatus, metadata: m, policy: p, slot: make(chan struct{}, 1), wake: make(chan struct{}, 1), readiness: "STARTING"}
 }
 
 func (w *worker) signal() {

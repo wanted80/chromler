@@ -38,6 +38,7 @@ or `chromler check browser` to verify the current browser VPN exit.
 | --- | --- |
 | `chromler doctor --json` | Checks, recommendations and an overall `result` of `ok`, `warning` or `error` |
 | `chromler status --json` | Service state and cached worker status, including browser maintenance and VPN recovery |
+| `chromler config diff` | Differences between running services and the [saved configuration](deployment.md#everyday-configuration-changes) |
 | `chromler apply --dry-run` | Which services would be stopped or recreated |
 | `chromler browser status` | Active and staged versions, last update and next automatic window |
 | `chromler vpn status` | Applied VPN providers, exit details, verification times and pending retries |

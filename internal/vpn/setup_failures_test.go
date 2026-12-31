@@ -244,7 +244,7 @@ func TestAppliedPoolsRejectMissingOrAliasedCountries(t *testing.T) {
 	if err := independent(a, b); err == nil {
 		t.Fatal("unrestricted shared pool accepted")
 	}
-	if name, err := AppliedProvider([]byte(`{"version":2,"provider":"airvpn","identity":"` + a.Identity + `","countries":[" "]}`)); err == nil || name != "" {
+	if name, countries, err := AppliedPool([]byte(`{"version":2,"provider":"airvpn","identity":"` + a.Identity + `","countries":[" "]}`)); err == nil || name != "" || countries != nil {
 		t.Fatal("blank country accepted")
 	}
 }

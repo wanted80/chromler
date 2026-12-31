@@ -61,16 +61,27 @@ routes = ["GET /v1/publicip/ip"]
 auth = "none"
 `
 
-func settings(v config.VPN, role string) (string, error) {
+// ConfiguredSettings contains only the non-secret Gluetun values derived
+// from config.jsonc. The CLI compares these with the running service.
+func ConfiguredSettings(v config.VPN) (map[string]string, error) {
 	values, err := config.ProviderFilters(v)
+	if err != nil {
+		return nil, err
+	}
+	values["VPN_SERVICE_PROVIDER"] = v.Provider
+	values["UPDATER_PERIOD"] = strconv.Itoa(v.ServerUpdates.IntervalHours) + "h"
+	values["UPDATER_MIN_RATIO"] = strconv.FormatFloat(float64(v.ServerUpdates.MinRatio)/100, 'f', -1, 64)
+	return values, nil
+}
+
+func settings(v config.VPN, role string) (string, error) {
+	values, err := ConfiguredSettings(v)
 	if err != nil {
 		return "", err
 	}
 	maps.Copy(values, map[string]string{
-		"VPN_SERVICE_PROVIDER": v.Provider, "VPN_TYPE": "wireguard", "FIREWALL": "on",
+		"VPN_TYPE": "wireguard", "FIREWALL": "on",
 		"HEALTH_RESTART_VPN": "on", "HEALTH_SERVER_ADDRESS": "0.0.0.0:9999",
-		"UPDATER_PERIOD":                strconv.Itoa(v.ServerUpdates.IntervalHours) + "h",
-		"UPDATER_MIN_RATIO":             strconv.FormatFloat(float64(v.ServerUpdates.MinRatio)/100, 'f', -1, 64),
 		"UPDATER_VPN_SERVICE_PROVIDERS": v.Provider,
 		"PUBLICIP_FILE":                 "/run/vpn-status/ip",
 		"FIREWALL_INPUT_PORTS":          "3000,3002,9999",

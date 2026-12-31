@@ -218,6 +218,9 @@ func (d deployment) inspect(o options, r *report) error {
 	if err != nil {
 		return err
 	}
+	if o.cmd == "config" {
+		return d.configDiff(ctx, p, r.Services)
+	}
 	r.HTTPEnabled = r.Services.running("http-vpn")
 	if o.cmd == "stats" {
 		r.Services.sample(ctx, api, nil)

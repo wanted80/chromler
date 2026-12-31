@@ -224,15 +224,23 @@ document. Add `--json` for the worker's structured result.
 
 ## Everyday configuration changes
 
-After editing `config.jsonc`, preview the affected group.
+After editing `config.jsonc`, check what changed and preview the affected group.
 For example, after changing a browser timeout, run
 
 ```sh
+chromler config diff
 chromler apply chromler --dry-run
 chromler validate
 chromler apply chromler
 chromler check browser
 ```
+
+`config diff` shows running values on the left and saved values with defaults on the right.
+It checks worker settings, debug settings, HTTP status settings and each running VPN's
+provider, applied country pool, server filters and update settings. Filters use Gluetun's
+format. If Chromler cannot verify a VPN's applied country pool, it marks it as unavailable.
+It flags stopped services that are enabled in the file and hides exit verification addresses.
+It skips setup-only settings, `.env` and credentials.
 
 `apply --dry-run` previews the full deployment. Add a group to limit the preview.
 It checks the configuration and deployment ownership without changing containers or

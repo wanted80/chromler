@@ -25,7 +25,7 @@ Usage: chromler [--dir DIRECTORY] COMMAND [OPTIONS]
   update [IMAGE]         Refresh a deployment or install a specific image
   outdated               Check the latest stable version without pulling
   uninstall              Remove launcher and services, keeping your data
-  config [ACTION]        Inspect or edit the JSONC configuration
+  config [ACTION]        Inspect, diff or edit the JSONC configuration
   start                  Apply the configuration and verify the VPNs
   apply [GROUP]          Apply settings or preview changes with --dry-run
   validate               Check configuration and credentials offline
@@ -148,7 +148,7 @@ flags:
 		f.StringArrayVar(&extra, "extra-block-status", nil, "Additional blocked HTTP status, repeat to select several")
 		f.BoolVar(&o.envelope, "json", false, "Wrap content and metadata in JSON")
 	case "config":
-		syntax = "[list | example | describe KEY | show [--effective] | get KEY | set KEY VALUE | unset KEY | edit]"
+		syntax = "[list | diff | example | describe KEY | show [--effective] | get KEY | set KEY VALUE | unset KEY | edit]"
 		maxArgs = 3
 		f.BoolVar(&o.effective, "effective", false, "Resolve all defaults for config show")
 	case "browser":
@@ -243,7 +243,7 @@ flags:
 		}
 		o.hours = hours
 	case "config":
-		count, ok := map[string]int{"": 0, "list": 1, "example": 1, "describe": 2, "show": 1, "get": 2, "set": 3, "unset": 2, "edit": 1}[f.Arg(0)]
+		count, ok := map[string]int{"": 0, "list": 1, "diff": 1, "example": 1, "describe": 2, "show": 1, "get": 2, "set": 3, "unset": 2, "edit": 1}[f.Arg(0)]
 		if !ok || count != f.NArg() || (o.effective && f.Arg(0) != "show") {
 			return false, input("Usage: chromler config %s", syntax)
 		}
@@ -305,6 +305,9 @@ func Run(args []string) error {
 	case "uninstall":
 		return d.uninstall()
 	case "config":
+		if o.group == "diff" {
+			return d.monitor(o)
+		}
 		return d.configure(o)
 	case "prune-images":
 		return prune(o.all, o.hours, o.force)
