@@ -1,0 +1,764 @@
+[
+    {
+        "id": "windows-us-east-1920",
+        "label": "Windows desktop • en-US • America/New_York • 1920x1080",
+        "locale": "en-US",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "America/New_York",
+        "category": {
+            "osFamily": "windows",
+            "region": "north-america",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "10.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1920,
+            "height": 1000,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Intel)",
+            "renderer": "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1920,
+            "height": 1080
+        }
+    },
+    {
+        "id": "windows-us-west-1600",
+        "label": "Windows desktop • en-US • America/Los_Angeles • 1600x900",
+        "locale": "en-US",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "America/Los_Angeles",
+        "category": {
+            "osFamily": "windows",
+            "region": "north-america",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "10.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1600,
+            "height": 820,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (AMD)",
+            "renderer": "ANGLE (AMD, AMD Radeon RX 6600 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1600,
+            "height": 900
+        }
+    },
+    {
+        "id": "windows-uk-1366",
+        "label": "Windows desktop • en-GB • Europe/London • 1366x768",
+        "locale": "en-GB",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Europe/London",
+        "category": {
+            "osFamily": "windows",
+            "region": "europe",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "10.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1366,
+            "height": 688,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Intel)",
+            "renderer": "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1366,
+            "height": 768
+        }
+    },
+    {
+        "id": "windows-ca-1536",
+        "label": "Windows desktop • en-CA • America/Toronto • 1536x864",
+        "locale": "en-CA",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "America/Toronto",
+        "category": {
+            "osFamily": "windows",
+            "region": "north-america",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "10.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1536,
+            "height": 784,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (NVIDIA)",
+            "renderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1536,
+            "height": 864
+        }
+    },
+    {
+        "id": "windows-de-1440",
+        "label": "Windows desktop • de-DE • Europe/Berlin • 1440x900",
+        "locale": "de-DE",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Europe/Berlin",
+        "category": {
+            "osFamily": "windows",
+            "region": "europe",
+            "languageFamily": "germanic"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "10.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1440,
+            "height": 820,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (AMD)",
+            "renderer": "ANGLE (AMD, AMD Radeon RX 580 2048SP Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1440,
+            "height": 900
+        }
+    },
+    {
+        "id": "windows-jp-1920",
+        "label": "Windows desktop • ja-JP • Asia/Tokyo • 1920x1080",
+        "locale": "ja-JP",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Asia/Tokyo",
+        "category": {
+            "osFamily": "windows",
+            "region": "asia-pacific",
+            "languageFamily": "japanese"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "10.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1920,
+            "height": 1000,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (NVIDIA)",
+            "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Laptop GPU Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1920,
+            "height": 1080
+        }
+    },
+    {
+        "id": "macos-us-west-1440",
+        "label": "macOS desktop • en-US • America/Los_Angeles • 1440x900",
+        "locale": "en-US",
+        "navigatorPlatform": "MacIntel",
+        "timezoneId": "America/Los_Angeles",
+        "category": {
+            "osFamily": "macos",
+            "region": "north-america",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "arm",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "macOS",
+            "platformToken": "Macintosh; Intel Mac OS X 10_15_7",
+            "platformVersion": "14.4.0"
+        },
+        "viewport": {
+            "width": 1440,
+            "height": 820,
+            "deviceScaleFactor": 2
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Apple)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M1 Pro, Unspecified Version)"
+        },
+        "screen": {
+            "width": 1440,
+            "height": 900
+        }
+    },
+    {
+        "id": "macos-us-east-1680",
+        "label": "macOS desktop • en-US • America/New_York • 1680x1050",
+        "locale": "en-US",
+        "navigatorPlatform": "MacIntel",
+        "timezoneId": "America/New_York",
+        "category": {
+            "osFamily": "macos",
+            "region": "north-america",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "arm",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "macOS",
+            "platformToken": "Macintosh; Intel Mac OS X 10_15_7",
+            "platformVersion": "14.5.0"
+        },
+        "viewport": {
+            "width": 1680,
+            "height": 970,
+            "deviceScaleFactor": 2
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Apple)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
+        },
+        "screen": {
+            "width": 1680,
+            "height": 1050
+        }
+    },
+    {
+        "id": "macos-uk-1512",
+        "label": "macOS desktop • en-GB • Europe/London • 1512x982",
+        "locale": "en-GB",
+        "navigatorPlatform": "MacIntel",
+        "timezoneId": "Europe/London",
+        "category": {
+            "osFamily": "macos",
+            "region": "europe",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "arm",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "macOS",
+            "platformToken": "Macintosh; Intel Mac OS X 10_15_7",
+            "platformVersion": "14.5.0"
+        },
+        "viewport": {
+            "width": 1512,
+            "height": 902,
+            "deviceScaleFactor": 2
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Apple)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2 Pro, Unspecified Version)"
+        },
+        "screen": {
+            "width": 1512,
+            "height": 982
+        }
+    },
+    {
+        "id": "macos-fr-1440",
+        "label": "macOS desktop • fr-FR • Europe/Paris • 1440x900",
+        "locale": "fr-FR",
+        "navigatorPlatform": "MacIntel",
+        "timezoneId": "Europe/Paris",
+        "category": {
+            "osFamily": "macos",
+            "region": "europe",
+            "languageFamily": "romance"
+        },
+        "userAgent": {
+            "architecture": "arm",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "macOS",
+            "platformToken": "Macintosh; Intel Mac OS X 10_15_7",
+            "platformVersion": "14.6.0"
+        },
+        "viewport": {
+            "width": 1440,
+            "height": 820,
+            "deviceScaleFactor": 2
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Apple)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Pro, Unspecified Version)"
+        },
+        "screen": {
+            "width": 1440,
+            "height": 900
+        }
+    },
+    {
+        "id": "windows11-nl-1920",
+        "label": "Windows 11 desktop • en-GB • Europe/Amsterdam • 1920x1080 display",
+        "locale": "en-GB",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Europe/Amsterdam",
+        "category": {
+            "osFamily": "windows",
+            "region": "europe",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "13.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1920,
+            "height": 1000,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Intel)",
+            "renderer": "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1920,
+            "height": 1080
+        }
+    },
+    {
+        "id": "windows11-uk-1920",
+        "label": "Windows 11 desktop • en-GB • Europe/London • 1920x1080 display",
+        "locale": "en-GB",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Europe/London",
+        "category": {
+            "osFamily": "windows",
+            "region": "europe",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "13.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1920,
+            "height": 1000,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Intel)",
+            "renderer": "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1920,
+            "height": 1080
+        }
+    },
+    {
+        "id": "windows11-us-east-1920",
+        "label": "Windows 11 desktop • en-US • America/New_York • 1920x1080 display",
+        "locale": "en-US",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "America/New_York",
+        "category": {
+            "osFamily": "windows",
+            "region": "north-america",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "13.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1920,
+            "height": 1000,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (NVIDIA)",
+            "renderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1920,
+            "height": 1080
+        }
+    },
+    {
+        "id": "windows11-us-west-1366",
+        "label": "Windows 11 desktop • en-US • America/Los_Angeles • 1366x768 display",
+        "locale": "en-US",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "America/Los_Angeles",
+        "category": {
+            "osFamily": "windows",
+            "region": "north-america",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "13.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1366,
+            "height": 688,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Intel)",
+            "renderer": "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1366,
+            "height": 768
+        }
+    },
+    {
+        "id": "windows11-de-1920",
+        "label": "Windows 11 desktop • de-DE • Europe/Berlin • 1920x1080 display",
+        "locale": "de-DE",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Europe/Berlin",
+        "category": {
+            "osFamily": "windows",
+            "region": "europe",
+            "languageFamily": "germanic"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "13.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1920,
+            "height": 1000,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (AMD)",
+            "renderer": "ANGLE (AMD, AMD Radeon RX 6600 XT Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1920,
+            "height": 1080
+        }
+    },
+    {
+        "id": "windows11-fr-1536",
+        "label": "Windows 11 desktop • fr-FR • Europe/Paris • 1536x864 display",
+        "locale": "fr-FR",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Europe/Paris",
+        "category": {
+            "osFamily": "windows",
+            "region": "europe",
+            "languageFamily": "romance"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "13.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1536,
+            "height": 784,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Intel)",
+            "renderer": "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1536,
+            "height": 864
+        }
+    },
+    {
+        "id": "windows11-it-1920",
+        "label": "Windows 11 desktop • it-IT • Europe/Rome • 1920x1080 display",
+        "locale": "it-IT",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Europe/Rome",
+        "category": {
+            "osFamily": "windows",
+            "region": "europe",
+            "languageFamily": "romance"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "13.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1920,
+            "height": 1000,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Intel)",
+            "renderer": "ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1920,
+            "height": 1080
+        }
+    },
+    {
+        "id": "windows11-es-1536",
+        "label": "Windows 11 desktop • es-ES • Europe/Madrid • 1536x864 display",
+        "locale": "es-ES",
+        "navigatorPlatform": "Win32",
+        "timezoneId": "Europe/Madrid",
+        "category": {
+            "osFamily": "windows",
+            "region": "europe",
+            "languageFamily": "romance"
+        },
+        "userAgent": {
+            "architecture": "x86",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "Windows",
+            "platformToken": "Windows NT 10.0; Win64; x64",
+            "platformVersion": "13.0.0",
+            "wow64": false
+        },
+        "viewport": {
+            "width": 1536,
+            "height": 784,
+            "deviceScaleFactor": 1
+        },
+        "webgl": {
+            "vendor": "Google Inc. (NVIDIA)",
+            "renderer": "ANGLE (NVIDIA, NVIDIA GeForce GTX 1660 SUPER Direct3D11 vs_5_0 ps_5_0, D3D11)"
+        },
+        "screen": {
+            "width": 1536,
+            "height": 864
+        }
+    },
+    {
+        "id": "macos-nl-1440",
+        "label": "macOS desktop • en-GB • Europe/Amsterdam • 1440x900 display",
+        "locale": "en-GB",
+        "navigatorPlatform": "MacIntel",
+        "timezoneId": "Europe/Amsterdam",
+        "category": {
+            "osFamily": "macos",
+            "region": "europe",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "arm",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "macOS",
+            "platformToken": "Macintosh; Intel Mac OS X 10_15_7",
+            "platformVersion": "14.5.0"
+        },
+        "viewport": {
+            "width": 1440,
+            "height": 820,
+            "deviceScaleFactor": 2
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Apple)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
+        },
+        "screen": {
+            "width": 1440,
+            "height": 900
+        }
+    },
+    {
+        "id": "macos-de-1680",
+        "label": "macOS desktop • de-DE • Europe/Berlin • 1680x1050 display",
+        "locale": "de-DE",
+        "navigatorPlatform": "MacIntel",
+        "timezoneId": "Europe/Berlin",
+        "category": {
+            "osFamily": "macos",
+            "region": "europe",
+            "languageFamily": "germanic"
+        },
+        "userAgent": {
+            "architecture": "arm",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "macOS",
+            "platformToken": "Macintosh; Intel Mac OS X 10_15_7",
+            "platformVersion": "14.5.0"
+        },
+        "viewport": {
+            "width": 1680,
+            "height": 970,
+            "deviceScaleFactor": 2
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Apple)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
+        },
+        "screen": {
+            "width": 1680,
+            "height": 1050
+        }
+    },
+    {
+        "id": "macos-it-1440",
+        "label": "macOS desktop • it-IT • Europe/Rome • 1440x900 display",
+        "locale": "it-IT",
+        "navigatorPlatform": "MacIntel",
+        "timezoneId": "Europe/Rome",
+        "category": {
+            "osFamily": "macos",
+            "region": "europe",
+            "languageFamily": "romance"
+        },
+        "userAgent": {
+            "architecture": "arm",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "macOS",
+            "platformToken": "Macintosh; Intel Mac OS X 10_15_7",
+            "platformVersion": "14.5.0"
+        },
+        "viewport": {
+            "width": 1440,
+            "height": 820,
+            "deviceScaleFactor": 2
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Apple)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
+        },
+        "screen": {
+            "width": 1440,
+            "height": 900
+        }
+    },
+    {
+        "id": "macos-au-1512",
+        "label": "macOS desktop • en-AU • Australia/Sydney • 1512x982 display",
+        "locale": "en-AU",
+        "navigatorPlatform": "MacIntel",
+        "timezoneId": "Australia/Sydney",
+        "category": {
+            "osFamily": "macos",
+            "region": "asia-pacific",
+            "languageFamily": "english"
+        },
+        "userAgent": {
+            "architecture": "arm",
+            "bitness": "64",
+            "mobile": false,
+            "model": "",
+            "platform": "macOS",
+            "platformToken": "Macintosh; Intel Mac OS X 10_15_7",
+            "platformVersion": "14.5.0"
+        },
+        "viewport": {
+            "width": 1512,
+            "height": 902,
+            "deviceScaleFactor": 2
+        },
+        "webgl": {
+            "vendor": "Google Inc. (Apple)",
+            "renderer": "ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)"
+        },
+        "screen": {
+            "width": 1512,
+            "height": 982
+        }
+    }
+]
