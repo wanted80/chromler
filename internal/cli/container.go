@@ -353,7 +353,7 @@ func (paths imagePaths) dashboardData(cfg config.Config, observe bool) error {
 }
 
 func operator(cfg config.Config, args []string) error {
-	if len(args) == 0 || !slices.Contains([]string{"check-vpn", "status", "update", "rollback", "creepjs", "sannysoft"}, args[0]) {
+	if len(args) == 0 || !slices.Contains([]string{"check-vpn", "status", "update", "rollback", "check-staged", "creepjs", "sannysoft"}, args[0]) {
 		return errors.New("unknown operator command")
 	}
 	command := object{"command": args[0]}

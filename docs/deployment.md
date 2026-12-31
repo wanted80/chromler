@@ -380,6 +380,7 @@ use the running worker's coordinator.
 ```sh
 chromler browser status
 chromler browser download
+chromler browser check --staged
 chromler browser update --outside-window
 chromler browser rollback --outside-window
 ```
@@ -401,6 +402,13 @@ the UTC offset for the configured timezone. `remaining` and `inMs` show the time
 it starts, or zero during an open window. With automatic updates off, `nextWindow` is
 `null`. If a clock change skips the scheduled local start time, Chromler skips that
 week's window. A pending first-start check can still run before the weekly window.
+
+Use `chromler browser check --staged` after a download to test the candidate at any time.
+The worker must be ready and idle. The check starts a separate browser on a local page,
+verifies its version, profile and rendering, and reports WebGL and 2D canvas support.
+New requests wait during the check. The active browser stays open and the check leaves
+the schedule, browser selection and previous update result unchanged. Activation runs
+the checks again.
 
 `lastUpdate` shows the last completed operation, its `finishedAt` time in Unix milliseconds
 and the target `version` when known. A failure includes an `errorCode` and a short `reason`.

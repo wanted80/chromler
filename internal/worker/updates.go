@@ -333,7 +333,10 @@ func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time)
 	ctx, cancel := context.WithCancel(parent)
 	u.cancel = cancel
 	u.done = make(chan struct{})
-	u.lastError = ""
+	checking := cmd.Command == "check-staged"
+	if !checking {
+		u.lastError = ""
+	}
 	u.mu.Unlock()
 	defer func() {
 		cancel()
@@ -343,6 +346,9 @@ func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time)
 		u.cancel = nil
 		defer close(u.done)
 		u.done = nil
+		if checking {
+			return
+		}
 		if err != nil {
 			var e *model.Error
 			if !errors.As(err, &e) || !updateCode.MatchString(e.Code) {
@@ -360,6 +366,9 @@ func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time)
 			reply = u.snapshotLocked()
 		}
 	}()
+	if checking {
+		return u.checkStaged(ctx)
+	}
 	withinWindow := func() bool {
 		return cmd.OutsideWindow || result.Operation == "first-start" || window(u.cfg, time.Now()) != ""
 	}
@@ -387,6 +396,53 @@ func (u *updater) runUpdate(parent context.Context, cmd command, tick time.Time)
 		}
 	}
 	return nil, u.activate(ctx, candidate)
+}
+
+// Test the staged binary only on an idle worker. Keep the live session, its
+// cookies, the manifest and the outcome of the last real update untouched.
+func (u *updater) checkStaged(ctx context.Context) (object, error) {
+	m := u.read()
+	if m.Staged == nil || m.Staged.Version == "image" || !usable(m.Staged.Path) {
+		return nil, problem("NO_STAGED_BROWSER", "No usable staged browser. Run chromler browser download", 409)
+	}
+	w := u.w
+	busy := problem("MAINTENANCE_BUSY", "The worker must be ready and idle to check a staged browser", 409)
+	select {
+	case w.slot <- struct{}{}:
+		defer func() { <-w.slot; w.signal() }()
+	default:
+		return nil, busy
+	}
+	blocked := w.recovery.Blocked()
+	w.mu.Lock()
+	ready, _ := w.readinessLocked(blocked)
+	if !ready || w.active || len(w.queue) != 0 || w.stopping {
+		w.mu.Unlock()
+		return nil, busy
+	}
+	w.maintenance = true
+	country := w.exit.Country
+	active := w.browser.Runtime()["version"]
+	w.mu.Unlock()
+	defer func() { w.mu.Lock(); w.maintenance = false; w.mu.Unlock() }()
+
+	u.setPhase("checking")
+	b := w.cfg.Browser
+	b.ExecutablePath = m.Staged.Path
+	check, cancel := context.WithTimeout(ctx, ms(u.cfg.CompatibilityTimeoutMs))
+	defer cancel()
+	result, err := browser.Probe(check, b, country)
+	if err != nil {
+		var e *model.Error
+		if !errors.As(err, &e) {
+			e = problem("BROWSER_CHECK_FAILED", "The staged browser could not complete its local compatibility check", 503)
+		}
+		return nil, e
+	}
+	if result.Version != m.Staged.Version {
+		return nil, problem("BROWSER_VERSION_MISMATCH", "The staged browser version differs from the manifest", 503)
+	}
+	return object{"activeVersion": active, "staged": result, "compatible": true, "activated": false}, nil
 }
 
 // Activation owns the same slot as a crawl. Cancellation gives rollback its own bounded budget.

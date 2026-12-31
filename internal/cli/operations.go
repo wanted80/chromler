@@ -338,7 +338,9 @@ func (d deployment) operate(o options) error {
 		return d.compose(append([]string{"logs", "--follow", "--tail", "100"}, names...)...)
 	case "browser":
 		args := []string{o.group}
-		if o.group == "download" {
+		if o.staged {
+			args = []string{"check-staged"}
+		} else if o.group == "download" {
 			args = []string{"update", "--download-only"}
 		}
 		if o.outside {

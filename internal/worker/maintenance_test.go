@@ -387,3 +387,68 @@ func TestMaintenanceWindowMillisecondBoundary(t *testing.T) {
 		t.Fatal(next)
 	}
 }
+
+func TestCheckStagedPreservesSession(t *testing.T) {
+	u := newTestUpdater(t)
+	w := u.w
+	ctx := t.Context()
+	active := &fixture{}
+	w.cfg.Browser.NetworkIdleTimeMs, w.cfg.Browser.NetworkIdleTimeoutMs = 80, 600
+	w.browser, w.readiness = active, ""
+	w.exit, _ = active.Check(ctx, "browser", false)
+	w.sessionExit = w.exit
+	info, err := exec.CommandContext(ctx, u.image, "--version").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := strings.Fields(string(info))[1]
+	path := filepath.Join(u.root, "installations", version, "fixture", "chrome")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexec /usr/bin/chromium \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	date := "2026-12-31"
+	m := u.read()
+	m.Staged = &installation{version, path}
+	m.Window = &date
+	if err := u.save(m); err != nil {
+		t.Fatal(err)
+	}
+	u.lastError = "BROWSER_WEBGL_FAILED"
+	if err := u.recordLocked(updateResult{Operation: "scheduled", Version: version}); err != nil {
+		t.Fatal(err)
+	}
+	last := u.lastUpdate
+	cmd := command{Command: "check-staged"}
+	w.slot <- struct{}{}
+	_, err = w.dispatch(ctx, cmd)
+	code(t, err, "MAINTENANCE_BUSY")
+	<-w.slot
+	w.active = true
+	_, err = w.dispatch(ctx, cmd)
+	code(t, err, "MAINTENANCE_BUSY")
+	w.active = false
+	result, err := w.dispatch(ctx, cmd)
+	if err != nil || result["compatible"] != true || result["activated"] != false || result["staged"].(browser.Compatibility).Version != version {
+		t.Fatal(result, err)
+	}
+	u.state.Staged = &installation{"1.2.3.4", path}
+	_, err = w.dispatch(ctx, cmd)
+	code(t, err, "BROWSER_VERSION_MISMATCH")
+	u.state.Staged = m.Staged
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = w.dispatch(ctx, cmd)
+	code(t, err, "BROWSER_CHECK_FAILED")
+	if u.read() != m || u.lastUpdate != last || u.lastError != "BROWSER_WEBGL_FAILED" || w.browser != active ||
+		active.closes.Load() != 0 || w.status()["ready"] != true || len(w.slot) != 0 || u.cancel != nil || u.phase != "idle" {
+		t.Fatal("preview changed the running session, schedule or previous update result")
+	}
+	reloaded, err := newUpdater(w, u.root)
+	if err != nil || reloaded.lastError != u.lastError || *reloaded.read().Window != date || *reloaded.read().Staged != *m.Staged {
+		t.Fatal("preview changed persisted state", err)
+	}
+}

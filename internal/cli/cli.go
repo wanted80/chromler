@@ -35,7 +35,7 @@ Usage: chromler [--dir DIRECTORY] COMMAND [OPTIONS]
   status                 Print a cached snapshot
   dashboard              Open the terminal dashboard
   logs [SERVICE]         Follow worker, vpn or http-vpn logs
-  browser ACTION         Run status, download, update or rollback
+  browser ACTION         Run status, check --staged, download, update or rollback
   stop [GROUP]           Stop all, browser or http services
   down                   Remove containers and networks, keeping volumes
   pull                   Download the selected images
@@ -60,6 +60,7 @@ type options struct {
 	dir, cmd, group                                               string
 	args                                                          []string
 	yes, orphans, prune, all, force, outside, effective, envelope bool
+	staged                                                        bool
 	hours                                                         uint64
 	request                                                       []byte
 }
@@ -146,7 +147,8 @@ flags:
 		f.BoolVar(&o.effective, "effective", false, "Resolve all defaults for config show")
 	case "browser":
 		minArgs = 1
-		choices = []string{"status", "download", "update", "rollback"}
+		choices = []string{"status", "check", "download", "update", "rollback"}
+		f.BoolVar(&o.staged, "staged", false, "Test the downloaded browser with check, without activating it")
 		f.BoolVar(&o.outside, "outside-window", false, "Allow update or rollback outside the maintenance window")
 	case "apply":
 		choices = []string{"all", "browser", "http", "chromler", "debug"}
@@ -190,6 +192,9 @@ flags:
 	}
 	switch o.cmd {
 	case "browser":
+		if o.staged != (o.group == "check") {
+			return false, input("Use chromler browser check --staged")
+		}
 		if o.outside && o.group != "update" && o.group != "rollback" {
 			return false, input("--outside-window requires update or rollback")
 		}
