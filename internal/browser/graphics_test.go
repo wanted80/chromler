@@ -33,6 +33,34 @@ func TestGraphicsOptions(t *testing.T) {
 	}
 }
 
+func TestCheckGraphics(t *testing.T) {
+	canvas := observation{CanvasOnly: true}
+	gl := observation{WebGL: true, WebGL2: true}
+	for _, tc := range []struct {
+		mode           string
+		native, actual observation
+		want           bool
+	}{
+		{"auto", canvas, canvas, true},
+		{"auto", observation{}, observation{}, false},
+		{"auto", canvas, observation{}, false},
+		{"auto", gl, canvas, false},
+		{"auto", canvas, gl, false},
+		{"auto", gl, observation{WebGL: true}, false},
+		{"auto", observation{WebGL2: true}, observation{WebGL2: true}, false},
+		{"auto", gl, observation{WebGL: true, WebGL2: true, WebGLFailed: true}, false},
+		{"auto", observation{WebGL: true}, observation{WebGL: true}, true},
+		{"vulkan", canvas, canvas, false},
+		{"swiftshader", canvas, canvas, false},
+		{"vulkan", gl, gl, true},
+		{"swiftshader", gl, gl, true},
+	} {
+		if err := checkGraphics(tc.mode, tc.native, tc.actual); (err == nil) != tc.want {
+			t.Errorf("graphics check returned %v for %+v", err, tc)
+		}
+	}
+}
+
 // Report only coarse capabilities of the installed runtime, never the GPU
 // device, driver version or Chrome command line. The hardware assertion is
 // opt-in so an ordinary offline CI run can still verify software rendering.
@@ -40,9 +68,17 @@ func TestGraphicsBackend(t *testing.T) {
 	s := fixtureSession(t)
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
-	ok, err := chromedp.Run(ctx, chromedp.Evaluate[bool]("(()=>{"+drawPixel+";return drawPixel('webgl')&&drawPixel('webgl2')})()"))
-	if err != nil || !ok {
-		t.Fatalf("WebGL readback failed: %v", err)
+	graphics, err := chromedp.Run(ctx, chromedp.Evaluate[observation]("(()=>{"+graphicsProbe+";return readGraphics()})()"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGPU := os.Getenv("CHROMLER_TEST_REQUIRE_GPU") == "1"
+	if !requireGPU && s.graphicsRequest == "auto" && graphics.CanvasOnly {
+		t.Log("request=auto WebGL unavailable, 2D canvas readback passed")
+		return
+	}
+	if !graphics.WebGL || !graphics.WebGL2 {
+		t.Fatal("WebGL readback failed")
 	}
 	info, err := cdp.Call(ctx, s.browser, systeminfo.GetInfo, cdp.Empty{})
 	if err != nil || info.GPU == nil {
@@ -58,7 +94,7 @@ func TestGraphicsBackend(t *testing.T) {
 	enabled := status.WebGL == "enabled" || status.WebGL == "enabled_on"
 	vulkan := strings.Contains(renderer, "vulkan")
 	t.Logf("request=%s WebGL1+2=pass Vulkan=%t softwareRenderer=%t WebGLFeatureEnabled=%t", s.Runtime()["graphicsRequest"], vulkan, software, enabled)
-	if os.Getenv("CHROMLER_TEST_REQUIRE_GPU") == "1" && (s.graphicsRequest != "vulkan" || !vulkan || software || !enabled) {
+	if requireGPU && (s.graphicsRequest != "vulkan" || !vulkan || software || !enabled) {
 		t.Fatal("hardware Vulkan rendering could not be confirmed")
 	}
 }

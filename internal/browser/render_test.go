@@ -31,6 +31,19 @@ func TestCompatibilityRejections(t *testing.T) {
 			fmt.Fprint(w, `<main id="result">{}</main>`)
 		case "/empty":
 			fmt.Fprint(w, `<main id="result">{}</main>`)
+		case "/broken-webgl", "/canvas", "/broken-canvas":
+			page := httptest.NewRecorder()
+			probe(page, r)
+			html := page.Body.String()
+			if r.URL.Path == "/broken-webgl" {
+				html = strings.Replace(html, `drawPixel("webgl")`, "false", 1)
+			} else {
+				html = strings.Replace(html, "const gl=canvasContext(api)", "const gl=null", 1)
+				if r.URL.Path == "/broken-canvas" {
+					html = strings.Replace(html, "#ff0000", "#000000", 1)
+				}
+			}
+			fmt.Fprint(w, html)
 		}
 	}))
 	defer site.Close()
@@ -38,19 +51,35 @@ func TestCompatibilityRejections(t *testing.T) {
 	if policy.Navigation(site.URL+"/outside") == nil || policy.Resource(site.URL) || policy.OnError("", nil) == nil || policy.RetryAfter("", "", 1, true) == nil {
 		t.Fatal("compatibility check accepted a request outside the fixture")
 	}
-	for _, path := range []string{"/missing", "/corrupt", "/refused", "/empty"} {
+	for _, path := range []string{"/missing", "/corrupt", "/refused", "/empty", "/broken-webgl", "/broken-canvas"} {
 		check, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		err := s.checkCompatibility(check, site.URL+path)
+		_, err := s.checkCompatibility(check, site.URL+path)
 		cancel()
 		if err == nil || errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expected a prompt rejection for %s, got %v", path, err)
 		}
-		if path == "/refused" {
+		switch path {
+		case "/refused":
 			requireCode(t, err, "SITE_CHALLENGE")
+		case "/empty":
+			requireCode(t, err, "BROWSER_INCOMPATIBLE")
+		case "/broken-webgl":
+			requireCode(t, err, "BROWSER_WEBGL_FAILED")
+		case "/broken-canvas":
+			if s.graphicsRequest == "auto" {
+				requireCode(t, err, "BROWSER_CANVAS_FAILED")
+			} else {
+				requireCode(t, err, "BROWSER_WEBGL_FAILED")
+			}
+		}
+	}
+	if s.graphicsRequest == "auto" {
+		if _, err := s.checkCompatibility(t.Context(), site.URL+"/canvas"); err != nil {
+			t.Fatal("automatic rendering rejected working 2D canvas without WebGL", err)
 		}
 	}
 	s.cfg.DocumentTimeoutMs = 0
-	if err := s.checkCompatibility(t.Context(), site.URL); err == nil {
+	if _, err := s.checkCompatibility(t.Context(), site.URL); err == nil {
 		t.Fatal("expired probe started")
 	}
 	if err := s.compareProbe(observation{}, iotest.ErrReader(io.ErrUnexpectedEOF)); !errors.Is(err, io.ErrUnexpectedEOF) {

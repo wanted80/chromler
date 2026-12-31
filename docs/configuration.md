@@ -300,6 +300,12 @@ Activation waits for the active crawl to finish and holds queued requests. The w
 the new browser's version, headers, locale, timezone and rendering before switching.
 It retains the previous installation for rollback.
 
+With automatic graphics selection, a candidate can pass without WebGL when both the
+unmodified and configured browser pages lack WebGL 1 and 2 and can draw and read back
+a 2D canvas pixel. Inconsistent results or failed pixel checks block activation.
+Explicit software rendering and GPU deployments with an accessible render device
+still require WebGL.
+
 Rollback has reserved cleanup time even when activation is cancelled. If relaunch fails, the prior
 executable remains selected and readiness can recreate it once the VPN/browser is available.
 Recovery interrupts maintenance and waits for cleanup before tunnel changes. Owner-only socket

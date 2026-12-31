@@ -219,8 +219,9 @@ func TestObservedProfiles(t *testing.T) {
 				t.Errorf("navigator mismatch: parent=%t immediate=%t attached=%t detached=%t", seen.Parent, seen.Immediate, seen.Attached, seen.Detached)
 			}
 			t.Logf("version=%s request=%s WebGL=%t WebGL2=%t webdriver=%t", s.version, r["graphicsRequest"], page.WebGL, page.WebGL2, *seen.WebDriver)
-			if (tc.headless || tc.software) && (!page.WebGL || !page.WebGL2) {
-				t.Error("WebGL pixel readback failed")
+			canvasOnly := s.graphicsRequest == "auto" && page.CanvasOnly
+			if (tc.headless || tc.software) && !canvasOnly && (!page.WebGL || !page.WebGL2) {
+				t.Error("graphics pixel readback failed")
 			}
 			if !page.configured(s.profile) {
 				t.Fatal("unexpected page settings")
@@ -228,8 +229,8 @@ func TestObservedProfiles(t *testing.T) {
 			page.checkProfile(t, "page", s.profile)
 			for name, o := range map[string]profileObservation{"worker": seen.Worker, "frame": seen.Frame} {
 				o.checkProfile(t, name, s.profile)
-				if o.WebGL != page.WebGL || o.WebGL2 != page.WebGL2 {
-					t.Errorf("%s pixel readback differs from page: WebGL=%t WebGL2=%t", name, o.WebGL, o.WebGL2)
+				if o.WebGL != page.WebGL || o.WebGL2 != page.WebGL2 || o.CanvasOnly != page.CanvasOnly {
+					t.Errorf("%s pixel readback differs from page: WebGL=%t WebGL2=%t 2D-only=%t", name, o.WebGL, o.WebGL2, o.CanvasOnly)
 				}
 				if o.UA != page.UA || o.Locale != page.Locale || o.IntlLocale != page.IntlLocale || o.Timezone != page.Timezone ||
 					!slices.Equal(o.Languages, page.Languages) || o.Hints.Platform != page.Hints.Platform || o.Hints.PlatformVersion != page.Hints.PlatformVersion ||
