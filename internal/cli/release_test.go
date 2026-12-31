@@ -282,7 +282,15 @@ func TestUpdateConsidersLiveWorkerAndPrunedImage(t *testing.T) {
 func TestCustomAndSourceInstall(t *testing.T) {
 	f := newFixture(t)
 	f.install()
+	const legacyTrack = "deployment/.chromler-track"
+	if exists(filepath.Join(f.root, legacyTrack)) {
+		t.Fatal("fresh install created an obsolete update marker")
+	}
+	f.write(legacyTrack, "latest")
 	f.ok("update")
+	if f.read(legacyTrack) != "latest" {
+		t.Fatal("update modified the legacy marker")
+	}
 	if f.read("pulls") != "pull fixture\n" {
 		t.Fatal("wrong update track")
 	}

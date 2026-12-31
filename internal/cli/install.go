@@ -308,13 +308,9 @@ func (d deployment) install(o installOptions, update bool) error {
 			return err
 		}
 	}
-	track := ""
-	if official(image) {
-		track = "latest"
-	}
 	for name, value := range map[string]string{
 		".env": updated, ".chromler-bin": bin, ".chromler-source": o.build,
-		".chromler-track": track, ".chromler-install": "chromler\n",
+		".chromler-install": "chromler\n",
 	} {
 		if err = writeFile(payload.path(name), []byte(value), 0600); err != nil {
 			return err

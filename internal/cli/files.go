@@ -13,7 +13,7 @@ import (
 )
 
 var bundle = []string{"compose.yaml", "resolv.conf", ".env.example", "config.example.jsonc", "config.schema.json"}
-var records = []string{".env", ".chromler-bin", ".chromler-source", ".chromler-track", ".chromler-install", ".chromler-executable"}
+var records = []string{".env", ".chromler-bin", ".chromler-source", ".chromler-install", ".chromler-executable"}
 
 const receipt = ".chromler-deployment"
 
