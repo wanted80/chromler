@@ -36,7 +36,7 @@ FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a63
 # x-release-please-start-version
 LABEL org.opencontainers.image.source="https://github.com/wanted80/chromler" \
       org.opencontainers.image.title="Chromler" \
-      org.opencontainers.image.version="1.4.1" \
+      org.opencontainers.image.version="2.0.0" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.authors="Carlo Gadducci"
 # x-release-please-end
