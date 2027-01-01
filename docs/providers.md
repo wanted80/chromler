@@ -2,6 +2,8 @@
 
 Both `vpns.browser.provider` and `vpns.http.provider` are required, even when HTTP is disabled.
 The eight supported providers use native WireGuard in the pinned Gluetun image.
+The maintainer has tested AirVPN in regular use. For any provider, verify your
+exit with `chromler check browser` or `chromler check http` before sending requests.
 See the [Gluetun v3.41.4 provider settings](https://github.com/passteque/gluetun/blob/v3.41.4/internal/configuration/settings/provider.go).
 
 | Identifier   | Region filter  | Server-name filter | Preshared key | Address when omitted |

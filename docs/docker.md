@@ -1,12 +1,13 @@
 # Docker and WireGuard
 
-All project development and tests run inside Docker. Node 26 LTS, TypeScript 7, pinned pnpm, Chromium
-and production dependencies are installed in the relevant image stages. The runtime runs compiled
-JavaScript as the unprivileged `node` user and invokes operator commands directly with Node.
+Use Docker for builds, formatting and verification. The toolchain stage downloads and
+verifies the Go modules. Subsequent Go builds run offline. The runtime runs the worker and
+container commands as UID 1000 with Chromium and Xvfb. It includes a separate host launcher
+for the installer. Only the host launcher invokes Docker Compose.
 
 The default stack has browser-vpn-config (one-shot JSONC/secret validation), vpn (Gluetun), and worker.
 The optional http profile adds independent http-vpn-config and http-vpn. The offline vpn-config service
-validates both inputs and supports updates from older launchers. The host Rust CLI provides
+validates both inputs and supports updates from older launchers. The host Go CLI provides
 the terminal dashboard and deployment commands. The chromler container service supports one-shot CLI use.
 
 For an installed application, use the [guided installer and management commands](deployment.md).
@@ -55,7 +56,7 @@ Use the worker coordinator to verify browser VPN health and its exit before maki
 external CLI request.
 
 ```bash
-docker compose exec -T worker node /app/build/operator.js check-vpn --role=browser --wait-ms=120000
+docker compose exec -T worker chromler operator check-vpn --role=browser --wait-ms=120000
 # After verification succeeds, substitute an approved URL for this example.
 docker compose -f compose.yaml -f compose.dev.yaml run --rm chromler https://catalog.example/page
 ```
@@ -73,98 +74,107 @@ docker compose -f compose.yaml -f compose.dev.yaml run --rm chromler --browser-v
 Worker and CLI share the browser VPN namespace and use Gluetun DNS at 127.0.0.1.
 The installer packages the same [resolver file](../resolv.conf) used by the source deployment.
 IPv6 is disabled, kill switches remain enabled and no direct fallback exists.
-The HTTP proxy resolves destinations inside its separate VPN. The terminal dashboard uses Docker
-Compose to read cached status and optional diagnostic snapshots from the running worker.
+The HTTP proxy resolves destinations inside its separate VPN.
+
+Keep the Docker socket on the host. The host CLI uses the selected Docker context to
+check deployment ownership, service health, statistics and events. Compose manages the
+services and runs commands inside the worker. See [deployment checks](cli.md#check-a-deployment).
 
 Read [configuration application](configuration.md) before replacing a VPN container.
 Browser VPN replacement requires stopping worker, establishing VPN health and recreating worker in the
 new namespace. HTTP changes affect its own group only. Never delete state volumes during upgrades.
 
+## Optional Linux GPU rendering
+
+The standard deployment needs no GPU. For a Linux Docker host with a Mesa-supported
+Vulkan GPU, the optional `runtime-gpu` image adds Mesa Vulkan drivers. The
+[Compose override](../compose.gpu.yaml) maps only the worker's
+[`/dev/dri/renderD128` render node](https://docs.kernel.org/gpu/drm-uapi.html#render-nodes)
+with read/write access. The worker keeps UID 1000, its dropped capabilities,
+read-only filesystem and Gluetun network namespace. The VPN services receive
+no graphics device. Only use the override on hosts where the render node is
+available to the Docker engine. It does not expose a macOS GPU to a Linux VM.
+
+### Verify the GPU offline
+
+On the Linux deployment host, set `CHROMLER_RENDER_GID` to the numeric group ID
+of the render node on that host. Run the preflight with the matching images
+before choosing the GPU deployment. The check never contacts a website or VPN.
+
+```sh
+export CHROMLER_RENDER_GID="$(stat -c '%g' /dev/dri/renderD128)"
+docker build --target runtime-gpu -t chromler:local-gpu .
+docker build --target test -t chromler-test .
+mkdir -p dist
+docker run --rm --network none -v "$PWD/dist:/out" -e CGO_ENABLED=0 chromler-test \
+  go test -c -o /out/browser.test ./internal/browser
+docker run --rm --network none --read-only --shm-size 256m --ulimit core=0 \
+  --tmpfs /tmp:rw,exec,nosuid,mode=1777,size=512m --cap-drop ALL \
+  --security-opt no-new-privileges:true --device /dev/dri/renderD128:/dev/dri/renderD128:rw \
+  --group-add "$CHROMLER_RENDER_GID" -e CHROMLER_TEST_REQUIRE_GPU=1 \
+  -v "$PWD/dist/browser.test:/browser.test:ro" --entrypoint /usr/bin/tini \
+  chromler:local-gpu -- /browser.test -test.run '^TestGraphicsBackend$' -test.v
+```
+
+The strict test requires successful WebGL 1 and 2 pixel readback, an enabled
+WebGL feature and a Vulkan renderer without a recognized software backend.
+Vulkan alone can also run on the CPU. If the check fails, keep the standard
+deployment. The strict setting affects only the test binary.
+
+### Configure a source deployment
+
+After a successful preflight, use `CHROMLER_IMAGE=chromler:local-gpu` and the
+render group ID in the deployment's `.env`. Leave `softwareRendering` false.
+Include the override consistently in source Compose commands, for example
+`docker compose -f compose.yaml -f compose.gpu.yaml config --quiet`. Follow
+the normal deployment procedure with those files. The packaged installer
+continues to use the standard image and base Compose file.
+
+The worker requests [Chromium's Vulkan backend](https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/using-gpu-hardware-in-headless-chrome.md)
+when the render device is accessible. Explicit software rendering takes priority.
+The `graphicsRequest` runtime field records `auto`, `vulkan` or `swiftshader`.
+Actual acceleration depends on the driver and browser build. Repeat the
+preflight after driver or browser changes.
+
 ## Verify offline
 
 ```bash
 docker build --target test --tag chromler-test .
-docker run --rm --network none --read-only \
-  --tmpfs /tmp:size=512m,mode=1777 --shm-size 256m \
-  --cap-drop ALL --security-opt no-new-privileges:true \
-  --pids-limit 256 --memory 1g chromler-test
-docker run --rm --network none --read-only --tmpfs /tmp \
-  chromler-test sh -c './node_modules/.bin/oxlint src/ scripts/ --report-unused-disable-directives-severity error && ./node_modules/.bin/oxfmt . --check && node scripts/config-reference.mjs --check && node build/runtime-config.js config.example.jsonc'
-sh scripts/check-compose.sh
+sh scripts/check-compose.sh chromler-test
+docker run --rm --network none --shm-size 256m \
+  --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --security-opt no-new-privileges:true \
+  chromler-test sh scripts/check-go.sh
 ```
 
-Check the Rust CLI with the pinned toolchain and locked dependencies:
+The check verifies formatting, dependencies, compilation, vet, test coverage and
+the race detector. Compose validation uses `.env.example` and starts no services.
+
+Use the production image to check startup under the release limits.
+`--browser-version` prints the installed version. `check-browser` opens and
+closes a Chromium session using the packaged example, without navigating to a site.
 
 ```bash
-docker build --target cli-check --tag chromler-cli-check .
-docker run --rm --network none chromler-cli-check sh -ec '
-  cargo fmt --check &&
-  cargo test --locked --offline &&
-  cargo check --locked &&
-  cargo clippy --locked --all-targets --all-features -- -D warnings &&
-  RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps &&
-  cargo build --locked --release
-'
+docker build --target runtime --tag chromler-runtime .
+for command in --browser-version check-browser; do
+  docker run --rm --network none --read-only \
+    --tmpfs /tmp:size=512m,mode=1777 --shm-size 256m \
+    --cap-drop ALL --security-opt no-new-privileges:true \
+    --pids-limit 256 --memory 1g chromler-runtime "$command" || exit 1
+done
 ```
 
-`sh scripts/check-compose.sh` validates the base and development override across all profiles
-with `.env.example`. Pass the local test image tag to also run the resolved development CLI's
-`--help` entry point inside a network-isolated container.
+## Measure local resource usage
 
-Builds use the packageManager-pinned pnpm and frozen lockfile. TypeScript 7 compiles the application;
-Oxlint is the sole linter and Oxfmt handles formatting. Oxfmt preserves the prior style and
-exclusions; automatic import and package-key sorting are disabled. Inside the development container, use
-`pnpm lint`, `pnpm lint-fix` and `pnpm format`.
-Keep optional dependencies enabled so the native compiler, linter and oxlint-tsgolint platform binaries
-are installed. Oxlint checks src/ and scripts/; TypeScript files also get type-aware checks. The
-correctness rules from the Oxc, Unicorn, Promise and Import plugins are enabled, with strict equality
-allowing nullish comparisons. Background promises must handle rejection; void alone is insufficient.
-Test registrations are explicitly awaited; unawaited subtests remain checked as well. Native browser
-getters have narrow, explained receiver-preserving exceptions, and unused lint suppression comments
-fail the check.
+Use the test image above to compare browser rendering time and resource use on
+your host. The benchmark warms Chromium once and serves pages over loopback.
+It requires no credentials or external network access.
 
-Oxfmt checks the maintained repository files, including scripts, JSON, Compose, workflows and docs.
-Its exact version and LF line endings keep results consistent; two-space code, four-space JSON,
-single quotes, no semicolons and 120-column wrapping retain the project's existing style.
-The `ignorePatterns` in `.oxfmtrc.json` protect local settings, credentials, build outputs, generated references, release
-artifacts and historical reports. Generated JSONC/schema files are checked by config:check instead.
-The [acceptance coverage](acceptance.md) lists the fixture matrix. Run external diagnostics only
-through the verified project VPN, with explicitly authorized origins and request limits.
+```sh
+docker run --rm --network none --ulimit core=0 --shm-size 256m chromler-test \
+  go test -run '^$' -bench '^(BenchmarkChromium|BenchmarkWebGL)$' \
+  -benchtime=20x -benchmem ./internal/worker
+```
 
-Select a local build or a published release image and preserve mounts/volumes. Building locally
-never publishes an image or release. See the [standalone deployment](deployment.md) and
-[HTTP service contract](service.md).
-
-## CI coverage
-
-Pull requests and version tags run offline fixtures, source quality and Compose checks on
-`ubuntu-26.04` (AMD64) and `ubuntu-26.04-arm` (ARM64). Both jobs also build the runtime image
-and check that its browser starts. Main-branch pushes build the AMD64 test image and run the
-fixture, quality and Compose checks.
-
-Publishing a release to GHCR requires both architecture jobs and a matching version tag.
-Images include an SBOM, provenance and a digest reported in the [workflow summary](releases.md).
-
-## Dependency update policy
-
-Dependabot checks the existing Docker, Compose, devcontainer and GitHub Actions dependencies every
-Monday at 08:00 Europe/Rome. Routine minor/patch changes are grouped, with at most two open version-update
-PRs per ecosystem. Other major upgrades remain individual reviews. The base Compose file pins Gluetun
-by version and multi-platform SHA-256 digest.
-These groups and PR limits do not apply to the separate security-update queue.
-
-Node Docker major upgrades receive separate review. When upgrading Node, test the Dockerfile,
-Container workflow and devcontainer together. The Dockerfile pins the build frontend and both Node
-base stages by version tag and multi-platform SHA-256 digest. Update both Node base references
-alongside the Node reference used for release validation in the Container workflow.
-
-External GitHub Actions are pinned to full commit SHAs of reviewed publisher releases, with exact
-version comments beside each pin. Dependabot's scheduled
-version updates can maintain both the hashes and those comments. GitHub currently generates Dependabot vulnerability
-alerts for Actions using semantic-version references only, so SHA pinning does not provide that alert
-coverage; review the scheduled action update PRs. See
-[GitHub's pinning guidance](https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions)
-and [Dependabot alert limitations](https://docs.github.com/en/code-security/concepts/supply-chain-security/dependabot-alerts#limitations).
-
-Container workflows use the exact pnpm version from `packageManager` and
-`pnpm install --frozen-lockfile`. Distribution uses GHCR images.
+Compare runs with the same CPU and memory limits. The timings exclude browser
+startup, VPN traffic and remote page latency. On cgroup v2, CPU time includes
+the browser and all other processes in the container.

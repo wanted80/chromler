@@ -17,8 +17,8 @@ Run the host CLI from a user account that has access to the Docker daemon.
 
 ## Install
 
-Download the matching Linux binary from [GitHub Releases](https://github.com/wanted80/chromler/releases/latest).
-For AMD64, run:
+[Download and verify the Linux launcher](releases.md) for your architecture.
+On AMD64, run these commands from the download directory.
 
 ```sh
 chmod +x chromler-linux-amd64
@@ -88,6 +88,7 @@ chromler apply chromler
 
 ```sh
 chromler start
+chromler doctor
 chromler status
 chromler dashboard
 chromler logs
@@ -97,7 +98,9 @@ chromler stop
 
 `status` displays a snapshot of VPN health, applied providers,
 countries, exit IPs, worker readiness, browser version, queue counts, recovery and site cooldowns.
-`dashboard` opens the live terminal view. Press **1** for overview, **2** for diagnostics, **R** to refresh, or **Q** to quit.
+`doctor` [checks the deployment](cli.md#check-a-deployment) and suggests how to address failures.
+`dashboard` opens the live terminal view. Press **1** for overview, **2** for diagnostics,
+**3** for resources, **4** for browser updates, **5** for VPNs, **R** to refresh or **Q** to quit.
 Set `NO_COLOR` to disable color.
 Both views read the worker's cached status without initiating external checks. They report a stopped
 worker explicitly. `logs vpn` and `logs http-vpn` show the respective logs.
@@ -130,6 +133,7 @@ The installer creates a minimal `config.jsonc` like this:
     "browserUpdates": {
       "enabled": true,
       "automatic": true,
+      "onFirstStart": true,
       "weekday": 4,
       "time": "07:00",
       "timezone": "Europe/Rome",
@@ -162,6 +166,8 @@ verifies its exit in the proxy's network namespace. The worker endpoints are una
 
 For one WireGuard file, set `BROWSER_WIREGUARD_CONFIG` in `.env` and leave `HTTP_WIREGUARD_CONFIG`
 empty. The installer does this when you specify `--http-provider` and omit `--http-wireguard`.
+The installer rejects explicitly empty provider, country and WireGuard path options.
+For example, `--http-wireguard=` fails so an empty shell variable cannot select a shared credential.
 Use disjoint country pools for the same provider and key, for example Spain for the browser and
 Sweden for HTTP. Renamed copies still have the same identity. To use separate credentials, set
 `HTTP_WIREGUARD_CONFIG` to the HTTP device file. An HTTP-only install sets it automatically.
@@ -184,8 +190,8 @@ chromler status
 starts the configured services, waits for VPN health and verifies each active exit.
 `check browser` and `check http` verify VPN health and exit. When the worker is stopped,
 `check http` runs a one-shot verifier inside the existing HTTP VPN namespace. Both paths use the
-same persisted metadata lookup cooldowns and service wait limit. `status` lists
-containers; use `GET http://127.0.0.1:3000/status` for chromler readiness and recovery details.
+same persisted metadata lookup cooldowns and service wait limit. Use `chromler status --json`
+to inspect service health, worker readiness and recovery details.
 A failed command stops the sequence; resolve its reported error before continuing.
 
 Send approved crawl requests to `http://127.0.0.1:3000/crawl`, with `Content-Type: application/json`:
@@ -218,13 +224,28 @@ document. Add `--json` for the worker's structured result.
 
 ## Everyday configuration changes
 
-Edit `config.jsonc`, validate, then apply the affected group:
+After editing `config.jsonc`, check what changed and preview the affected group.
+For example, after changing a browser timeout, run
 
 ```sh
+chromler config diff
+chromler apply chromler --dry-run
 chromler validate
 chromler apply chromler
 chromler check browser
 ```
+
+`config diff` shows running values on the left and saved values with defaults on the right.
+It checks worker settings, debug settings, HTTP status settings and each running VPN's
+provider, applied country pool, server filters and update settings. Filters use Gluetun's
+format. If Chromler cannot verify a VPN's applied country pool, it marks it as unavailable.
+It flags stopped services that are enabled in the file and hides exit verification addresses.
+It skips setup-only settings, `.env` and credentials.
+
+`apply --dry-run` previews the full deployment. Add a group to limit the preview.
+It checks the configuration and deployment ownership without changing containers or
+reserving volumes. Use `validate` to check credentials before applying. An apply
+recreates the selected services even if their settings already match.
 
 | Change                                                                | Apply command             |
 | --------------------------------------------------------------------- | ------------------------- |
@@ -255,7 +276,7 @@ and `chromler apply debug`.
 
 Native Gluetun IP/country fields may remain empty while the worker's verified fallback
 is active; do not restart working downloads just to populate those fields. The internal command
-`node /app/build/operator.js check-vpn --role=browser` (or `--role=http`) uses the same coordinator;
+`/usr/local/bin/chromler operator check-vpn --role=browser` (or `--role=http`) uses the same coordinator.
 `--wait-ms=120000` bounds waiting without bypassing provider cooldowns. See
 [metadata recovery](configuration.md#automatic-vpn-metadata-recovery) for timing and diagnostics.
 
@@ -295,6 +316,28 @@ cleanup; image pruning affects the whole Docker daemon, including other projects
 
 ## Image upgrades
 
+### First upgrade to the Go runtime
+
+For a managed installation with the earlier Rust launcher, download the **Go launcher** for
+your architecture from the matching [release](https://github.com/wanted80/chromler/releases).
+Wait for active crawls to finish, then run that download once against your existing deployment.
+Leave the installed launcher and receipt in place. The Go launcher upgrades the
+existing deployment using the new runtime's configuration parser and health checks.
+The [JavaScript client export](cli.md#breaking-change-for-javascript-clients)
+has been removed. Migrate any callers before upgrading. For a stable
+release on AMD64 with the default deployment directory, run
+
+```sh
+chmod +x chromler-linux-amd64
+./chromler-linux-amd64 --dir "$HOME/.local/share/chromler" update
+```
+
+For a specific image, append its reference after `update`. Keep the existing project name,
+configuration, credentials and [state volumes](state.md), including both copies of each
+cooldown file. After the upgrade, use the installed `chromler` command as usual.
+
+### Routine upgrades
+
 Check the installed version against the latest stable release without downloading image layers,
 changing files or restarting services.
 
@@ -328,13 +371,19 @@ reference. Managed installations use the deployment’s `CHROMLER_IMAGE` even if
 another value. Unmanaged Compose projects retain shell overrides and can use `chromler outdated`
 to check versions. Update those projects through their own Compose workflow.
 
-The update extracts the matching deployment bundle and CLI,
-validates existing configuration, and applies the enabled services with VPN health and exit checks. A failed
-pull or configuration check stops before services change. Application failures are reported without
-deleting saved state.
+The Go launcher accepts only Go deployment bundles for installation, upgrade and
+rollback. It checks the resolved service entry points before running the target
+image, then checks the proposed JSONC with the image's own configuration parser
+before publishing the launcher or deployment files. The check runs offline
+with the JSONC on standard input and no mounted credentials. If the image rejects
+the configuration, the existing files, receipts and running services stay in place.
+After validation the update applies the enabled services with VPN health and exit
+checks. Application failures are reported without deleting saved state.
 
 Keep the previous image reference and back up configuration before an upgrade. To roll back, run
-`update` with the previous matching release and compatible configuration. Preserve credentials,
+`update` with a previous Go release and compatible configuration. Targets from
+before the Go migration, including version 1.4.1, are rejected even if the
+configuration would be compatible. Preserve credentials,
 the Docker project name and all named volumes; never use `down --volumes` or restore older cooldown
 state over newer state. See [state preservation](state.md). Image rollback and browser rollback
 are separate operations.
@@ -349,9 +398,54 @@ use the running worker's coordinator.
 ```sh
 chromler browser status
 chromler browser download
+chromler browser check --staged
 chromler browser update --outside-window
 chromler browser rollback --outside-window
 ```
+
+The container initially runs Debian's `/usr/bin/chromium`. New CLI installations set
+`onFirstStart` to `true`. With automatic updates enabled and no existing browser manifest,
+the worker checks [Chrome for Testing Stable](https://googlechromelabs.github.io/chrome-for-testing/)
+on its first ready, idle poll. The first check can happen outside the weekly window.
+Existing configurations that omit the setting keep the weekly schedule. The worker stores
+the selection and rollback copy on the `browser-installations` volume across container restarts.
+
+Use `chromler browser status` to check the running `browserVersion`. The image's
+`--browser-version` reports the packaged browser. A `staged` version has been downloaded
+and may still be awaiting activation. `lastWindow` records the date the scheduler claimed,
+even if the worker was busy or activation failed.
+
+`nextWindow` shows the next unclaimed weekly window. `startsAt` and `endsAt` include
+the UTC offset for the configured timezone. `remaining` and `inMs` show the time until
+it starts, or zero during an open window. With automatic updates off, `nextWindow` is
+`null`. If a clock change skips the scheduled local start time, Chromler skips that
+week's window. A pending first-start check can still run before the weekly window.
+
+Use `chromler browser check --staged` after a download to test the candidate at any time.
+The worker must be ready and idle. The check starts a separate browser on a local page,
+verifies its version, profile and rendering, and reports WebGL and 2D canvas support.
+New requests wait during the check. The active browser stays open and the check leaves
+the schedule, browser selection and previous update result unchanged. Activation runs
+the checks again.
+
+`lastUpdate` shows the last completed operation, its `finishedAt` time in Unix milliseconds
+and the target `version` when known. A failure includes an `errorCode` and a short `reason`.
+The result and `lastError` survive worker restarts. A successful operation clears `lastError`.
+Older installations show `lastUpdate: null` until the worker records its first result.
+
+On a worker without a GPU, you can leave `chromler.browser.softwareRendering` set to
+`false`. If Chrome provides no WebGL contexts, the updater checks 2D canvas rendering
+instead. Pages that require WebGL still need a working graphics backend.
+
+- `BROWSER_CANVAS_FAILED` means the candidate also failed the 2D drawing check.
+  Keep the working browser and retry with a newer release.
+- For `BROWSER_WEBGL_FAILED`, check the worker's
+  [graphics setup](docker.md#optional-linux-gpu-rendering) and
+  [rendering settings](configuration.md#automatic-worker-browser-profiles).
+- For `BROWSER_DOWNLOAD_TIMEOUT` on a slow connection, increase
+  `chromler.browserUpdates.downloadTimeoutMs` in `config.jsonc` and recreate the worker.
+  Allow enough time in the maintenance window for activation. For manual downloads,
+  keep `chromler.http.controlTimeoutMs` longer than the download deadline.
 
 Download-only stages Chrome for Testing Stable through the verified browser VPN. Activation drains
 the active crawl, parks queued requests and runs local compatibility checks before persisting the
@@ -379,6 +473,5 @@ in-memory cookies; persistent site policy remains. See [maintenance details](con
 | Browser rollback is pending            | The prior executable remains selected; repair VPN/browser availability and check `chromler browser status`.                             |
 | Diagnostics/proxy is unavailable       | Check its JSONC flag and apply its group.                                                                                               |
 
-For source builds and offline checks, use the [development guide](docker.md). For all settings,
-use the [configuration reference](configuration.md). Historical reports are evidence snapshots,
-not installation instructions.
+For source builds and offline checks, use the [Docker guide](docker.md). For all settings,
+use the [configuration reference](configuration.md).

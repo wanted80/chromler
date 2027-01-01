@@ -2,7 +2,7 @@
 // For a new source checkout, copy this to config.jsonc and choose providers and countries.
 // For an installed deployment, add selected settings to your existing config.jsonc.
 // .env selects Docker images, mounts, localhost ports, Compose profiles and container TZ.
-// Validate with chromler validate or node build/runtime-config.js config.jsonc.
+// Validate with chromler validate.
 // See docs/configuration.md for apply procedures. Keep credentials in runtime secret files.
 // Fixed VPN safeguards: IPv4 full tunnel, firewall on, VPN-local DNS, native recovery,
 // private control/health endpoints, proxy request logging off, no Docker socket or direct fallback.
@@ -286,6 +286,9 @@
       // Set false to keep manual updates only. Busy or missed windows are skipped. Restart worker after
       // edits.
       "automatic": true,
+      // Check Stable once on an empty browser volume when the worker is ready and idle, even outside
+      // the weekly window. Requires automatic updates. New CLI installs set this to true. Default false.
+      "onFirstStart": false,
       // Length of the browser activation window from the configured weekday and local start time. The window
       // must end by local midnight. Default is 900000 ms.
       "windowMs": 900000,
@@ -364,10 +367,10 @@
       // VPN_UNAVAILABLE before target access. Apply browser VPN configuration before starting the worker;
       // profile-only edits require worker recreation.
       "os": "windows",
-      // Chromium executable absolute path inside the image; string, default /usr/bin/chromium. Keep this
-      // path and its symlink target outside /app/browsers/installations and /app/browsers/staging. The
-      // service passes this explicitly and does not use PUPPETEER_EXECUTABLE_PATH overrides. Changing
-      // binaries may affect fingerprint compatibility; mount/build the binary first, then restart worker.
+      // Absolute path to the Chromium executable in the image. Defaults to /usr/bin/chromium. Keep
+      // the path and its symlink target outside the installation and staging directories under
+      // /app/browsers. The Go worker passes this path directly to chromedp. Install or mount the
+      // binary before restarting the worker. Changing binaries can affect browser compatibility.
       "executablePath": "/usr/bin/chromium",
       // Resource types aborted before download; array, default ["image","media"] blocks embedded page
       // assets. Direct image documents submitted as the job URL still download. Empty permits all resources

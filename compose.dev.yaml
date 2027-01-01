@@ -30,7 +30,7 @@ services:
       worker:
         condition: service_healthy
     profiles: [cli]
-    entrypoint: ['/usr/bin/tini', '--', 'node', '/app/build/chromler.js']
+    entrypoint: ['/usr/bin/tini', '--', '/usr/local/bin/chromler']
     healthcheck:
       test: ['NONE']
     restart: 'no'

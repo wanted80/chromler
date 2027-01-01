@@ -11,14 +11,22 @@ updates:
       time: '08:00'
       timezone: 'Europe/Rome'
     open-pull-requests-limit: 2
-    # Choose the next Node LTS deliberately and test Docker, CI and the devcontainer together.
-    # This prevents automatic Node major migrations; package.json engines does not control Docker updates.
-    ignore:
-      - dependency-name: 'node'
-        update-types: ['version-update:semver-major']
     groups:
       docker-maintenance:
         applies-to: version-updates
+        patterns: ['*']
+        update-types: ['minor', 'patch']
+
+  - package-ecosystem: 'gomod'
+    directory: '/'
+    schedule:
+      interval: weekly
+      day: monday
+      time: '08:00'
+      timezone: 'Europe/Rome'
+    open-pull-requests-limit: 2
+    groups:
+      go-maintenance:
         patterns: ['*']
         update-types: ['minor', 'patch']
 

@@ -1,0 +1,7 @@
+# Optional Linux override for the runtime-gpu image. Pass only the render node.
+services:
+  worker:
+    devices:
+      - /dev/dri/renderD128:/dev/dri/renderD128:rw
+    group_add:
+      - "${CHROMLER_RENDER_GID:?Set the numeric group ID of /dev/dri/renderD128}"
