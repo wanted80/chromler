@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.0.0](https://github.com/wanted80/chromler/compare/v1.4.1...v2.0.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* The JavaScript crawl(url, options) export is removed. Use POST /crawl and map pageLoadTimeoutMs to timeoutMs. Run the new Go launcher for the first upgrade of an existing deployment. The launcher accepts only Go deployment bundles, including for rollbacks.
+
+### Features
+
+* migrate the Chromler worker and CLI to Go ([#24](https://github.com/wanted80/chromler/issues/24)) ([4dc0215](https://github.com/wanted80/chromler/commit/4dc0215855dc5991c46e16a0e4639243033a9ba4))
+
 ## [1.4.1](https://github.com/wanted80/chromler/compare/v1.4.0...v1.4.1) (2026-12-31)
 
 

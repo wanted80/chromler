@@ -3,7 +3,7 @@ package chromler
 
 import _ "embed"
 
-const Version = "1.4.1" // x-release-please-version
+const Version = "2.0.0" // x-release-please-version
 
 //go:embed config.schema.json
 var Schema []byte
